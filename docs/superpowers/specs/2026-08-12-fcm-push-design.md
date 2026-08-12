@@ -274,6 +274,16 @@ PUSH:
   STALE_AFTER: 720h                           # 30 ngày, theo khuyến nghị Google
 ```
 
+**Lưu ý khi triển khai:** env-var override hiện **không hoạt động** do bug
+`pkg/koanf` đã biết (xem `README.md:14`). Vì vậy `SERVICE_ACCOUNT_JSON` phải trỏ tới
+**đường dẫn file**, cấu hình qua YAML override file (`-config` flag), chứ không đặt
+qua biến môi trường. Trong K8s thì mount service account key làm Secret volume rồi
+trỏ đường dẫn tới đó. Không thiết kế kiểu nhét nguyên nội dung JSON vào env var —
+với bug hiện tại nó sẽ không đọc được.
+
+Container cần **egress ra `fcm.googleapis.com`** — đây là lần đầu Pipewave gọi ra một
+third-party service, nên network policy có thể phải mở thêm.
+
 ### PushSender — `core/service/push/`
 
 ```go
