@@ -36,10 +36,11 @@ func (f *fakePendingMessageRepo) CleanUpExpiredPendingMessages(ctx context.Conte
 // fakeDeviceStore stubs repository.DeviceStore, recording Upsert/Delete calls.
 type fakeDeviceStore struct {
 	repository.DeviceStore
-	upserted     *entities.Device
-	upsertErr    aerror.AError
-	deletedToken *string
-	deleteErr    aerror.AError
+	upserted      *entities.Device
+	upsertErr     aerror.AError
+	deletedUserID *string
+	deletedToken  *string
+	deleteErr     aerror.AError
 }
 
 func (f *fakeDeviceStore) Upsert(ctx context.Context, device entities.Device) aerror.AError {
@@ -48,8 +49,10 @@ func (f *fakeDeviceStore) Upsert(ctx context.Context, device entities.Device) ae
 	return f.upsertErr
 }
 
-func (f *fakeDeviceStore) Delete(ctx context.Context, token string) aerror.AError {
+func (f *fakeDeviceStore) Delete(ctx context.Context, userID string, token string) aerror.AError {
+	u := userID
 	t := token
+	f.deletedUserID = &u
 	f.deletedToken = &t
 	return f.deleteErr
 }
@@ -150,18 +153,32 @@ func TestGetServices_UnregisterDevice(t *testing.T) {
 	repo := newFakeRepo()
 	g := &getServices{repo: repo}
 
-	aErr := g.UnregisterDevice(context.Background(), "token-1")
+	aErr := g.UnregisterDevice(context.Background(), "user-1", "token-1")
 	require.Nil(t, aErr)
 	require.NotNil(t, repo.device.deletedToken)
+	require.Equal(t, "user-1", *repo.device.deletedUserID)
 	require.Equal(t, "token-1", *repo.device.deletedToken)
 }
 
 func TestGetServices_UnregisterDevice_Validation(t *testing.T) {
-	repo := newFakeRepo()
-	g := &getServices{repo: repo}
+	tests := []struct {
+		name   string
+		userID string
+		token  string
+	}{
+		{"empty userID", "", "token-1"},
+		{"empty token", "user-1", ""},
+	}
 
-	aErr := g.UnregisterDevice(context.Background(), "")
-	require.NotNil(t, aErr)
-	require.Equal(t, aerror.ErrValidateRequired, aErr.ErrorCode())
-	require.Nil(t, repo.device.deletedToken, "invalid input must not reach the store")
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			repo := newFakeRepo()
+			g := &getServices{repo: repo}
+
+			aErr := g.UnregisterDevice(context.Background(), tt.userID, tt.token)
+			require.NotNil(t, aErr)
+			require.Equal(t, aerror.ErrValidateRequired, aErr.ErrorCode())
+			require.Nil(t, repo.device.deletedToken, "invalid input must not reach the store")
+		})
+	}
 }

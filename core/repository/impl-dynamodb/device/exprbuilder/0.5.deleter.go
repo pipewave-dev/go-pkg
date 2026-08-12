@@ -12,6 +12,7 @@ import (
 	pkgdynamodb "github.com/pipewave-dev/go-pkg/pkg/dynamodb"
 	configprovider "github.com/pipewave-dev/go-pkg/provider/config-provider"
 	"github.com/pipewave-dev/go-pkg/shared/aerror"
+	repohelper "github.com/pipewave-dev/go-pkg/shared/utils/repo-helper"
 	"github.com/samber/lo"
 )
 
@@ -21,29 +22,47 @@ type DeviceDeleter struct {
 }
 
 type DeleteParams struct {
-	Token string
+	UserID string
+	Token  string
 }
 
-// Delete removes one token.
+// Delete removes one token owned by UserID.
 //
-// No condition expression is attached on purpose: deleting a token that is
-// already gone must not be an error, because reaping a token FCM reported as
-// dead races with the client unregistering it itself. DynamoDB's DeleteItem is
-// already idempotent in that case.
+// A condition expression pins the delete to rows whose UserID attribute
+// matches the caller — otherwise any authenticated user could delete another
+// user's device by token alone. DynamoDB reports a condition mismatch as
+// ConditionalCheckFailedException, which is treated as a no-op success below:
+// deleting a token that is already gone, or that belongs to someone else,
+// must not be an error, because reaping a token FCM reported as dead races
+// with the client unregistering it itself, and a client retry after a
+// dropped response must see the same idempotent outcome.
 func (deleter *DeviceDeleter) Delete(ctx context.Context, ddbClient *dynamodb.Client, params DeleteParams) (aErr aerror.AError) {
 	key, err := tokenKey(params.Token)
 	if err != nil {
 		return aerror.New(ctx, aerror.ErrUnexpectedDynamoDB, err)
 	}
 
+	cond := expression.Name(FieldUserID).Equal(expression.Value(params.UserID))
+	expr, errB := expression.NewBuilder().WithCondition(cond).Build()
+	if errB != nil {
+		return aerror.New(ctx, aerror.ErrUnexpectedDynamoDB,
+			fmt.Errorf("DeviceDeleter.Delete build expression: %w", errB))
+	}
+
 	//nolint:exhaustruct
 	deleteParams := &dynamodb.DeleteItemInput{
-		TableName: lo.ToPtr(deleter.ConfigStore.Env().DynamoDB.Tables.Device),
-		Key:       key,
+		TableName:                 lo.ToPtr(deleter.ConfigStore.Env().DynamoDB.Tables.Device),
+		Key:                       key,
+		ConditionExpression:       expr.Condition(),
+		ExpressionAttributeNames:  expr.Names(),
+		ExpressionAttributeValues: expr.Values(),
 	}
 
 	_, err = ddbClient.DeleteItem(ctx, deleteParams)
 	if err != nil {
+		if repohelper.IsConditionalCheckFailedException(err) {
+			return nil
+		}
 		return aerror.New(ctx, aerror.ErrUnexpectedDynamoDB, err)
 	}
 

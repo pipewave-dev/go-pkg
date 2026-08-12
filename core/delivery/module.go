@@ -54,8 +54,10 @@ type ExportedServices interface {
 	// an existing token moves it to this user.
 	RegisterDevice(ctx context.Context, userID string, token string, platform string) aerror.AError
 
-	// UnregisterDevice removes a token. Removing an unknown token is not an error.
-	UnregisterDevice(ctx context.Context, token string) aerror.AError
+	// UnregisterDevice removes a token owned by userID. Removing an unknown
+	// token, or a token owned by a different user, is not an error — it is a
+	// no-op success (see repository.DeviceStore.Delete for why).
+	UnregisterDevice(ctx context.Context, userID string, token string) aerror.AError
 
 	OnNewRegister() wsSv.OnNewStuffFn
 	OnCloseRegister() wsSv.OnCloseStuffFn

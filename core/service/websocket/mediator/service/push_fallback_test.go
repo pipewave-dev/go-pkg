@@ -31,7 +31,7 @@ func (f *fakeDeviceStore) Upsert(ctx context.Context, d entities.Device) aerror.
 func (f *fakeDeviceStore) GetByUser(ctx context.Context, userID string) ([]entities.Device, aerror.AError) {
 	return f.devices, nil
 }
-func (f *fakeDeviceStore) Delete(ctx context.Context, token string) aerror.AError {
+func (f *fakeDeviceStore) Delete(ctx context.Context, userID string, token string) aerror.AError {
 	f.deleted = append(f.deleted, token)
 	return nil
 }

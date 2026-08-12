@@ -31,9 +31,16 @@ type DeviceStore interface {
 	// slice (not RecordNotFound) when the user has none.
 	GetByUser(ctx context.Context, userID string) ([]entities.Device, aerror.AError)
 
-	// Delete removes a single token. Deleting a token that does not exist is
-	// not an error — reaping races with unregistration.
-	Delete(ctx context.Context, token string) aerror.AError
+	// Delete removes a single token owned by userID. Deleting a token that
+	// does not exist, or that exists but is owned by a different user, is not
+	// an error — it is a no-op success. This preserves two idempotency
+	// contracts: reaping a token FCM reported as dead races with the client
+	// unregistering it itself, and a client retrying an unregister call after
+	// a dropped response must not see a different outcome depending on
+	// whether the first attempt actually landed. It also enforces ownership:
+	// callers must not be able to delete another user's token by guessing or
+	// observing it.
+	Delete(ctx context.Context, userID string, token string) aerror.AError
 
 	// DeleteStale removes devices whose LastSeenAt is older than before, and
 	// returns how many rows were removed.

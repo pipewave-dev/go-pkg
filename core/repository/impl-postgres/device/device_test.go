@@ -187,8 +187,65 @@ func TestDelete_NonexistentToken_NotAnError(t *testing.T) {
 	ctx := context.Background()
 	repo := newTestDeviceRepo(t)
 
-	if aErr := repo.Delete(ctx, "never-existed"); aErr != nil {
+	if aErr := repo.Delete(ctx, "alice", "never-existed"); aErr != nil {
 		t.Fatalf("deleting a nonexistent token must be a no-op, got %v", aErr)
+	}
+}
+
+// TestDelete_OwnToken_Removed proves the ownership-scoped Delete still
+// performs a real deletion for the actual owner.
+func TestDelete_OwnToken_Removed(t *testing.T) {
+	ctx := context.Background()
+	repo := newTestDeviceRepo(t)
+
+	if aErr := repo.Upsert(ctx, entities.Device{
+		Token: "alices-token", UserID: "alice", Platform: "web",
+	}); aErr != nil {
+		t.Fatalf("upsert: %v", aErr)
+	}
+
+	if aErr := repo.Delete(ctx, "alice", "alices-token"); aErr != nil {
+		t.Fatalf("alice deleting her own token: %v", aErr)
+	}
+
+	devices, aErr := repo.GetByUser(ctx, "alice")
+	if aErr != nil {
+		t.Fatalf("get alice: %v", aErr)
+	}
+	if len(devices) != 0 {
+		t.Fatalf("expected alice's token to be removed, still has %d devices", len(devices))
+	}
+}
+
+// TestDelete_OtherUsersToken_NotDeleted is the ownership security assertion:
+// alice must not be able to delete bob's device by supplying his token. This
+// asserts the row was NOT touched (bob still has his device), not merely
+// that the call returned without error.
+func TestDelete_OtherUsersToken_NotDeleted(t *testing.T) {
+	ctx := context.Background()
+	repo := newTestDeviceRepo(t)
+
+	if aErr := repo.Upsert(ctx, entities.Device{
+		Token: "bobs-secret-fcm-token", UserID: "bob", Platform: "web",
+	}); aErr != nil {
+		t.Fatalf("upsert bob's device: %v", aErr)
+	}
+
+	// alice tries to delete bob's token. Must be a no-op success, not an
+	// error, and must not touch bob's row.
+	if aErr := repo.Delete(ctx, "alice", "bobs-secret-fcm-token"); aErr != nil {
+		t.Fatalf("delete must be a no-op success even when the token belongs to someone else, got %v", aErr)
+	}
+
+	bobDevices, aErr := repo.GetByUser(ctx, "bob")
+	if aErr != nil {
+		t.Fatalf("get bob: %v", aErr)
+	}
+	if len(bobDevices) != 1 {
+		t.Fatalf("bob's device must survive alice's attempt to delete it by token, got %d devices", len(bobDevices))
+	}
+	if bobDevices[0].Token != "bobs-secret-fcm-token" {
+		t.Fatalf("expected bob's token to remain bobs-secret-fcm-token, got %q", bobDevices[0].Token)
 	}
 }
 

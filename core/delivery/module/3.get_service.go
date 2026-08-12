@@ -79,11 +79,14 @@ func (g *getServices) RegisterDevice(ctx context.Context, userID string, token s
 	})
 }
 
-func (g *getServices) UnregisterDevice(ctx context.Context, token string) aerror.AError {
+func (g *getServices) UnregisterDevice(ctx context.Context, userID string, token string) aerror.AError {
+	if userID == "" {
+		return aerror.New(ctx, aerror.ErrValidateRequired, nil)
+	}
 	if token == "" {
 		return aerror.New(ctx, aerror.ErrValidateRequired, nil)
 	}
-	return g.repo.Device().Delete(ctx, token)
+	return g.repo.Device().Delete(ctx, userID, token)
 }
 
 func (g *getServices) SendToAnonymous(ctx context.Context, msgType string, payload []byte, isSendAll bool, instanceID []string) aerror.AError {

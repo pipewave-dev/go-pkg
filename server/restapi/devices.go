@@ -2,7 +2,6 @@ package restapi
 
 import (
 	"context"
-	"encoding/json"
 	"net/http"
 
 	"github.com/pipewave-dev/go-pkg/core/delivery"
@@ -21,7 +20,7 @@ type InspectTokenFn = func(ctx context.Context, token string, headers http.Heade
 // ExportedServices surface.
 type deviceSvc interface {
 	RegisterDevice(ctx context.Context, userID string, token string, platform string) aerror.AError
-	UnregisterDevice(ctx context.Context, token string) aerror.AError
+	UnregisterDevice(ctx context.Context, userID string, token string) aerror.AError
 }
 
 // validDevicePlatforms must match the allowlist enforced by the service
@@ -32,6 +31,11 @@ var validDevicePlatforms = map[string]bool{
 	"android": true,
 }
 
+// registerDeviceReq deliberately has no user_id field. decodeBody rejects
+// unknown fields (see respond.go), so a client that tries to smuggle a
+// user_id in the body gets a 400, not a silently-ignored field — there is
+// structurally nowhere for it to land, and RegisterDevice only ever receives
+// the userID returned by authenticate() from the inspected token.
 type registerDeviceReq struct {
 	FCMToken string `json:"fcm_token"`
 	Platform string `json:"platform"`
@@ -47,6 +51,15 @@ type registerDeviceReq struct {
 // otherwise any caller could register a device against someone else's user
 // id and hijack their notifications.
 func NewDeviceMux(svc delivery.ExportedServices, inspect InspectTokenFn) *http.ServeMux {
+	// Fail closed at construction, not at request time: this is an
+	// unauthenticated, internet-facing endpoint, so a misconfigured deployment
+	// (nil InspectToken) must never reach a live request path — that would
+	// nil-panic on every POST. Failing at wire-up surfaces the misconfiguration
+	// immediately instead of on first traffic.
+	if inspect == nil {
+		panic("restapi: NewDeviceMux requires a non-nil InspectToken")
+	}
+
 	h := &deviceHandlers{svc: svc, inspect: inspect}
 
 	mux := http.NewServeMux()
@@ -65,6 +78,15 @@ type deviceHandlers struct {
 func (h *deviceHandlers) authenticate(w http.ResponseWriter, r *http.Request) (userID string, ok bool) {
 	authHeader := r.Header.Get("Authorization")
 	if authHeader == "" {
+		writeUnauthorized(w)
+		return "", false
+	}
+	// Defensive: NewDeviceMux already panics on a nil inspect at construction
+	// time, but this handler can also be exercised directly in tests (as
+	// deviceHandlers{...}) bypassing that guard. Never let a nil func value
+	// reach a call on an unauthenticated path — fail closed instead of
+	// panicking.
+	if h.inspect == nil {
 		writeUnauthorized(w)
 		return "", false
 	}
@@ -92,8 +114,7 @@ func (h *deviceHandlers) register(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req registerDeviceReq
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeBadRequest(w, "invalid JSON body")
+	if !decodeBody(w, r, &req) {
 		return
 	}
 	if req.FCMToken == "" {
@@ -106,8 +127,9 @@ func (h *deviceHandlers) register(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// userID comes from the inspected token above, never from req — the
-	// request body has no user_id field at all, so a caller cannot even
-	// attempt to smuggle one through decoding.
+	// request body has no user_id field at all, so a caller cannot smuggle
+	// one through decoding (and decodeBody's DisallowUnknownFields would
+	// reject an attempt to add one anyway).
 	if aErr := h.svc.RegisterDevice(r.Context(), userID, req.FCMToken, req.Platform); aErr != nil {
 		writeAError(w, aErr)
 		return
@@ -116,7 +138,8 @@ func (h *deviceHandlers) register(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *deviceHandlers) unregister(w http.ResponseWriter, r *http.Request) {
-	if _, ok := h.authenticate(w, r); !ok {
+	userID, ok := h.authenticate(w, r)
+	if !ok {
 		return
 	}
 
@@ -126,7 +149,10 @@ func (h *deviceHandlers) unregister(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if aErr := h.svc.UnregisterDevice(r.Context(), token); aErr != nil {
+	// userID comes from the inspected token, never from the path or body —
+	// this is what stops alice from deleting bob's device by supplying his
+	// token: the store only deletes rows where user_id matches userID.
+	if aErr := h.svc.UnregisterDevice(r.Context(), userID, token); aErr != nil {
 		writeAError(w, aErr)
 		return
 	}

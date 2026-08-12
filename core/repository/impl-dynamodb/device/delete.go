@@ -10,7 +10,7 @@ import (
 
 const fnDelete = "deviceRepo.Delete"
 
-func (r *deviceRepo) Delete(ctx context.Context, token string) (aErr aerror.AError) {
+func (r *deviceRepo) Delete(ctx context.Context, userID string, token string) (aErr aerror.AError) {
 	var op observer.Operation
 	ctx, op = r.obs.StartOperation(ctx, fnDelete)
 	defer op.Finish(aErr)
@@ -18,10 +18,13 @@ func (r *deviceRepo) Delete(ctx context.Context, token string) (aErr aerror.AErr
 	deleter := exprbuilder.DeviceDeleter{
 		ConfigStore: r.cfg,
 	}
-	// Deleting a token that is already gone is not an error: reaping a dead
-	// token races with the client unregistering it.
+	// Deleting a token that is already gone, or owned by a different user, is
+	// not an error: reaping a dead token races with the client unregistering
+	// it, and the exprbuilder layer treats a UserID condition mismatch as a
+	// no-op success rather than an error.
 	aErr = deleter.Delete(ctx, r.ddb.Client(), exprbuilder.DeleteParams{
-		Token: token,
+		UserID: userID,
+		Token:  token,
 	})
 	return aErr
 }

@@ -76,7 +76,7 @@ func (m *mediatorSvc) reapDeadTokens(ctx context.Context, userID string, dead []
 	}
 
 	for _, d := range dead {
-		if delErr := m.deviceRepo.Delete(ctx, d.Token); delErr != nil {
+		if delErr := m.deviceRepo.Delete(ctx, userID, d.Token); delErr != nil {
 			slog.ErrorContext(ctx, "push: failed to reap dead token",
 				slog.String("userID", userID), slog.Any("error", delErr))
 			continue
