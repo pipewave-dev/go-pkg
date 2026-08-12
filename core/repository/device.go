@@ -21,6 +21,10 @@ type DeviceStore interface {
 	// Upsert registers a token, overwriting UserID and Platform if the token
 	// already exists, and refreshing LastSeenAt. Overwriting UserID is required
 	// for correctness — see entities.Device.
+	//
+	// device.CreatedAt and device.LastSeenAt are ignored: both are stamped by
+	// the server, with CreatedAt preserved from the first registration. Only
+	// Token, UserID and Platform are read from the argument.
 	Upsert(ctx context.Context, device entities.Device) aerror.AError
 
 	// GetByUser returns every device registered to a user. Returns an empty

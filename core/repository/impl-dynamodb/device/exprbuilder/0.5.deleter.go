@@ -71,7 +71,18 @@ func (deleter *DeviceDeleter) DeleteStale(
 ) (deleted int, aErr aerror.AError) {
 	tableName := deleter.ConfigStore.Env().DynamoDB.Tables.Device
 
-	filterEx := expression.Name(FieldLastSeenAt).LessThan(expression.Value(params.Before.UnixMilli()))
+	// The AttributeNotExists arm is for cross-backend parity, not paranoia: a
+	// DynamoDB filter on a missing attribute never matches, so a row without
+	// LastSeenAt would be permanently unreapable here, while in Postgres
+	// last_seen_at is NOT NULL (provider/postgres/migrations/002_devices.sql)
+	// and therefore always participates in the sweep. Upsert is the only
+	// writer today and always sets LastSeenAt, so this is latent — but a
+	// backfill, an import, or a partial UpdateItem would otherwise create rows
+	// that leak past the sweep on one backend only.
+	filterEx := expression.Or(
+		expression.Name(FieldLastSeenAt).LessThan(expression.Value(params.Before.UnixMilli())),
+		expression.Name(FieldLastSeenAt).AttributeNotExists(),
+	)
 	expr, errB := expression.NewBuilder().WithFilter(filterEx).Build()
 	if errB != nil {
 		return 0, aerror.New(ctx, aerror.ErrUnexpectedDynamoDB,
@@ -127,15 +138,22 @@ func (deleter *DeviceDeleter) DeleteStale(
 	}
 
 	unprocessedItems, err := ddbProvider.RecursiveBatchWriteItem(ctx, tableName, writeReqs, 2)
-	if err != nil {
-		return 0, aerror.New(ctx, aerror.ErrUnexpectedDynamoDB, err)
-	}
 
 	// The count reports rows actually removed, so anything the batch writer
 	// gave up on after its retries must not be counted. Reporting the
 	// requested total instead would make a partially-failed sweep look clean
 	// to whoever schedules it.
+	//
+	// It is computed before the error check, not after, because
+	// RecursiveBatchWriteItem returns unprocessedItems *alongside* a non-nil
+	// error: it chunks into batches of 25 and joins per-chunk errors, so when
+	// one chunk fails the other chunks were genuinely deleted. Returning 0 in
+	// the error branch would be the mirror of the bug above — a mostly
+	// successful sweep reported as having done nothing.
 	deleted = len(keys) - len(unprocessedItems)
+	if err != nil {
+		return deleted, aerror.New(ctx, aerror.ErrUnexpectedDynamoDB, err)
+	}
 	if len(unprocessedItems) > 0 {
 		return deleted, aerror.New(ctx, aerror.ErrUnexpectedDynamoDB,
 			fmt.Errorf("failed to delete %d stale devices", len(unprocessedItems)))
