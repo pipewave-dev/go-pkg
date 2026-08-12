@@ -164,6 +164,22 @@ RATE_LIMITER:
   DEVICE_IP_RATE: 2
   DEVICE_IP_BURST: 10
 
+# Both keys are optional and blank by default. Behind a reverse proxy/load
+# balancer, set IP_HEADER (e.g. "X-Forwarded-For") so per-IP throttles above
+# (like RATE_LIMITER.DEVICE_IP_RATE) key off the real client IP instead of the
+# proxy's — otherwise every client shares the proxy's bucket.
+EXTRACT_HEADER:
+  TRACE_ID_HEADER: ""
+  IP_HEADER: ""
+
+# CORS for the client-facing HTTP endpoints (e.g. the device registration
+# endpoints), which are called directly from browsers. Disabled by default;
+# CorsT.validate() panics if ENABLED is true and both origin lists are empty.
+CORS:
+  ENABLED: false
+  EXACTLY_ORIGINS: []
+  # REGEX_ORIGINS: ["^https://.*\\.example\\.com$"] # anchored regex origins
+
 # Push notifications (disabled by default).
 # When enabled, SendToUser can optionally push via FCM if the user has no
 # active connection. Omitting `push` from a request never pushes.

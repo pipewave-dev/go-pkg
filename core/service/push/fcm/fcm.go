@@ -23,16 +23,6 @@ type fcmSender struct {
 	client *messaging.Client
 }
 
-// init registers this implementation with push.NewDI, so that importing this
-// package is what makes PUSH.PROVIDER=fcm resolvable. The dependency only
-// points fcm → push (never back), which is what keeps push free of a
-// Firebase dependency for deployments that do not use it.
-func init() {
-	push.RegisterBuilder("fcm", func(ctx context.Context, cfg push.BuilderConfig) (push.PushSender, error) {
-		return New(ctx, cfg.ServiceAccountJSON)
-	})
-}
-
 // New builds an FCM-backed PushSender from a service account key file.
 func New(ctx context.Context, serviceAccountJSONPath string) (push.PushSender, error) {
 	app, err := firebase.NewApp(ctx, nil, option.WithCredentialsFile(serviceAccountJSONPath))

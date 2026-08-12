@@ -42,6 +42,9 @@ func writeUnauthorized(w http.ResponseWriter) {
 // which would misreport a throttle as an authorization failure. Only the code
 // name is reused, for a body consistent with the rest of this package.
 func writeTooManyRequests(w http.ResponseWriter) {
+	// Retry-After gives clients a concrete backoff instead of leaving them to
+	// guess; must be set before writeJSON calls WriteHeader.
+	w.Header().Set("Retry-After", "1")
 	writeJSON(w, http.StatusTooManyRequests, errBody{Error: errDetail{
 		Code:    aerror.RateLimitExceeded.String(),
 		Message: "too many requests",

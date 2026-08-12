@@ -58,6 +58,21 @@ func main() {
 		PubsubFactory:     pubsubvalkey.PubsubValkey,
 	})
 
+	// Fail loudly when push is enabled but cannot be built.
+	//
+	// The mediator resolves the PushSender through an OPTIONAL do.Invoke and
+	// discards the error, because a missing sender is exactly how "push is
+	// disabled" is represented there. Without this eager check, PUSH.ENABLED
+	// with a typo'd or unreadable credential path produces a container that
+	// boots healthy, logs nothing, and silently never pushes — config
+	// validation only checks the path is non-empty, never that it loads.
+	// This is a no-op when push is disabled.
+	if v, ok := pw.(interface{ VerifyPushEnabled() error }); ok {
+		if pushErr := v.VerifyPushEnabled(); pushErr != nil {
+			fatal("init push sender", pushErr)
+		}
+	}
+
 	rootCtx, stopSignals := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stopSignals()
 
@@ -184,9 +199,21 @@ func main() {
 		IPBurst:  coreEnv.RateLimiter.DeviceIPBurst,
 		IPHeader: coreEnv.ExtractHeader.IpHeader,
 	})
+	//
+	// pw.WsMiddlewares wraps the device mux in the SAME chain the core applies
+	// to its "/" catch-all (trace-ID propagation + CORS). It is required, not
+	// decorative: a more specific pattern wins over "/", so mounting the
+	// device mux bare would silently drop both. Without CORS no cross-origin
+	// browser page could register a device at all — and this endpoint exists
+	// to be called from a browser. Chaining CORS OUTSIDE deviceMux also
+	// answers the OPTIONS preflight (corsMiddleware returns 204 before the
+	// inner mux sees it), which deviceMux itself cannot do: it registers only
+	// POST and DELETE, so an OPTIONS would otherwise get a bare 405 with no
+	// Access-Control-Allow-Origin.
 	clientMux := pw.Mux()
-	clientMux.Handle("/api/v1/devices", deviceMux)
-	clientMux.Handle("/api/v1/devices/", deviceMux)
+	wrappedDeviceMux := pw.WsMiddlewares(deviceMux)
+	clientMux.Handle("/api/v1/devices", wrappedDeviceMux)
+	clientMux.Handle("/api/v1/devices/", wrappedDeviceMux)
 
 	clientSrv := &http.Server{Addr: srvCfg.ClientAddr, Handler: clientMux}
 	muxCfg := restapi.MuxConfig{APIKeys: srvCfg.APIKeys}

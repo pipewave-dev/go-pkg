@@ -28,6 +28,14 @@ type ModuleDelivery interface {
 	SetFns(fns *types.Fns)
 
 	Mux() *http.ServeMux
+
+	// WsMiddlewares wraps h in the client-listener middleware chain
+	// (request/trace ID propagation + CORS). Anything mounted onto Mux()
+	// alongside the core's "/" catch-all must be wrapped in this, otherwise
+	// it silently loses both: a more specific pattern takes precedence over
+	// "/", so it never reaches the chain the catch-all applies.
+	WsMiddlewares(h http.Handler) http.Handler
+
 	Services() ExportedServices
 	Monitoring() business.Monitoring
 	IsHealthy() bool
