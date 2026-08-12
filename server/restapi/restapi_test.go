@@ -12,6 +12,7 @@ import (
 
 	"github.com/pipewave-dev/go-pkg/core/delivery"
 	business "github.com/pipewave-dev/go-pkg/core/service/business"
+	wsSv "github.com/pipewave-dev/go-pkg/core/service/websocket"
 	"github.com/pipewave-dev/go-pkg/server/callback"
 	"github.com/pipewave-dev/go-pkg/server/restapi"
 	"github.com/pipewave-dev/go-pkg/server/webhook"
@@ -44,7 +45,7 @@ func (f *fakeServices) SendToSession(ctx context.Context, u, i, m string, p []by
 func (f *fakeServices) SendToSessionWithAck(ctx context.Context, u, i, m string, p []byte, t time.Duration) (bool, aerror.AError) {
 	return f.sendToSessionWithAck(ctx, u, i, m, p, t)
 }
-func (f *fakeServices) SendToUser(ctx context.Context, u, m string, p []byte) aerror.AError {
+func (f *fakeServices) SendToUser(ctx context.Context, u, m string, p []byte, opts ...wsSv.SendOpt) aerror.AError {
 	return f.sendToUser(ctx, u, m, p)
 }
 func (f *fakeServices) SendToUsers(ctx context.Context, us []string, m string, p []byte) aerror.AError {

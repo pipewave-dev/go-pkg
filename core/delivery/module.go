@@ -48,7 +48,14 @@ type ModuleDelivery interface {
 
 type ExportedServices interface {
 	SendToSession(ctx context.Context, userID string, instanceID string, msgType string, payload []byte) aerror.AError
-	SendToUser(ctx context.Context, userID string, msgType string, payload []byte) aerror.AError
+	SendToUser(ctx context.Context, userID string, msgType string, payload []byte, opts ...wsSv.SendOpt) aerror.AError
+
+	// RegisterDevice records an FCM registration token for a user. Re-registering
+	// an existing token moves it to this user.
+	RegisterDevice(ctx context.Context, userID string, token string, platform string) aerror.AError
+
+	// UnregisterDevice removes a token. Removing an unknown token is not an error.
+	UnregisterDevice(ctx context.Context, token string) aerror.AError
 
 	OnNewRegister() wsSv.OnNewStuffFn
 	OnCloseRegister() wsSv.OnCloseStuffFn

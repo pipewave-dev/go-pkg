@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/pipewave-dev/go-pkg/core/delivery"
+	"github.com/pipewave-dev/go-pkg/core/domain/entities"
 	"github.com/pipewave-dev/go-pkg/core/repository"
 	business "github.com/pipewave-dev/go-pkg/core/service/business"
 	wsSv "github.com/pipewave-dev/go-pkg/core/service/websocket"
@@ -17,6 +18,7 @@ func (d *moduleDelivery) Services() delivery.ExportedServices {
 		wsService:    d.wsService,
 		wsOnNewReg:   d.wsOnNewReg,
 		wsOnCloseReg: d.wsOnCloseReg,
+		repo:         d.repo,
 	}
 }
 
@@ -48,8 +50,20 @@ func (g *getServices) SendToSession(ctx context.Context, userID string, instance
 	return g.wsService.SendToSession(ctx, userID, instanceID, msgType, payload)
 }
 
-func (g *getServices) SendToUser(ctx context.Context, userID string, msgType string, payload []byte) aerror.AError {
-	return g.wsService.SendToUser(ctx, userID, msgType, payload)
+func (g *getServices) SendToUser(ctx context.Context, userID string, msgType string, payload []byte, opts ...wsSv.SendOpt) aerror.AError {
+	return g.wsService.SendToUser(ctx, userID, msgType, payload, opts...)
+}
+
+func (g *getServices) RegisterDevice(ctx context.Context, userID string, token string, platform string) aerror.AError {
+	return g.repo.Device().Upsert(ctx, entities.Device{
+		Token:    token,
+		UserID:   userID,
+		Platform: platform,
+	})
+}
+
+func (g *getServices) UnregisterDevice(ctx context.Context, token string) aerror.AError {
+	return g.repo.Device().Delete(ctx, token)
 }
 
 func (g *getServices) SendToAnonymous(ctx context.Context, msgType string, payload []byte, isSendAll bool, instanceID []string) aerror.AError {
