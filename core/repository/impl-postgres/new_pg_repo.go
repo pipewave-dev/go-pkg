@@ -5,6 +5,7 @@ import (
 
 	"github.com/pipewave-dev/go-pkg/core/repository"
 	activeConnRepo "github.com/pipewave-dev/go-pkg/core/repository/impl-postgres/active_conn"
+	deviceRepo "github.com/pipewave-dev/go-pkg/core/repository/impl-postgres/device"
 	pendingMessageRepo "github.com/pipewave-dev/go-pkg/core/repository/impl-postgres/pending_message"
 	userRepo "github.com/pipewave-dev/go-pkg/core/repository/impl-postgres/user"
 	"github.com/pipewave-dev/go-pkg/pkg/observer"
@@ -22,12 +23,14 @@ func NewDIPostgresRepo(i do.Injector) (repository.AllRepository, error) {
 	acs := activeConnRepo.New(c, pool, obs)
 	u := userRepo.New(c, pool, obs)
 	pm := pendingMessageRepo.New(c, pool, obs)
+	dev := deviceRepo.New(c, pool, obs)
 	return &pgRepo{
 		cfg:  c,
 		pool: pool,
 		acs:  acs,
 		u:    u,
 		pm:   pm,
+		dev:  dev,
 	}, nil
 }
 
@@ -37,6 +40,7 @@ type pgRepo struct {
 	acs  repository.ActiveConnStore
 	u    repository.User
 	pm   repository.PendingMessageRepo
+	dev  repository.DeviceStore
 }
 
 func (r *pgRepo) ActiveConnStore() repository.ActiveConnStore {
@@ -53,4 +57,8 @@ func (r *pgRepo) PendingMessage() repository.PendingMessageRepo {
 
 func (r *pgRepo) RunMigration() error {
 	return postgres.RunMigration(context.Background(), r.pool)
+}
+
+func (r *pgRepo) Device() repository.DeviceStore {
+	return r.dev
 }

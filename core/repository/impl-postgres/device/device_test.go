@@ -1,0 +1,222 @@
+package deviceRepo_test
+
+import (
+	"context"
+	"fmt"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/pipewave-dev/go-pkg/core/domain/entities"
+	"github.com/pipewave-dev/go-pkg/core/repository"
+	deviceRepo "github.com/pipewave-dev/go-pkg/core/repository/impl-postgres/device"
+	types "github.com/pipewave-dev/go-pkg/export/types"
+	"github.com/pipewave-dev/go-pkg/pkg/observer/obs"
+	configprovider "github.com/pipewave-dev/go-pkg/provider/config-provider"
+	"github.com/pipewave-dev/go-pkg/provider/postgres"
+
+	"github.com/stretchr/testify/require"
+	tcpostgres "github.com/testcontainers/testcontainers-go/modules/postgres"
+)
+
+// sharedTestPool is started once for the whole package and reused across
+// tests: starting a Postgres container per test is slow, and the tests only
+// need row-level isolation, which newTestDeviceRepo provides via TRUNCATE.
+var (
+	sharedTestPool     *pgxpool.Pool
+	sharedTestPoolOnce sync.Once
+)
+
+// newTestDeviceRepo starts (once per test binary run) a real Postgres
+// testcontainer, runs the real migrations so the devices table exists, and
+// returns a repository.DeviceStore backed by it. It registers a t.Cleanup
+// that truncates the devices table so tests do not see each other's rows.
+func newTestDeviceRepo(t *testing.T) repository.DeviceStore {
+	t.Helper()
+	ctx := context.Background()
+
+	pool := getSharedTestPool(t)
+
+	t.Cleanup(func() {
+		_, err := pool.Exec(ctx, `TRUNCATE TABLE devices`)
+		require.NoError(t, err, "failed to truncate devices table between tests")
+	})
+
+	obsIns := obs.NewObservability(&obs.ObservabilityConfig{})
+
+	cfg := configprovider.FromGoStruct(types.EnvType{
+		Info:              &types.InfoT{Env: "test"},
+		AnonymousInstance: &types.AnonymousInstanceT{Secret: "test-secret"},
+	})
+
+	return deviceRepo.New(cfg, pool, obsIns)
+}
+
+// getSharedTestPool starts a single Postgres testcontainer for the whole test
+// binary run (package-level, guarded by sync.Once-like bool via TestMain would
+// be cleaner, but a lazily-initialized package var keeps this file
+// self-contained and mirrors the container-start/cleanup idiom used by
+// pkg/queue/adapters/valkey/instance_test.go).
+func getSharedTestPool(t *testing.T) *pgxpool.Pool {
+	t.Helper()
+
+	var setupErr error
+	sharedTestPoolOnce.Do(func() {
+		ctx := context.Background()
+
+		container, err := tcpostgres.Run(ctx,
+			"postgres:16-alpine",
+			tcpostgres.WithDatabase("devicestore_test"),
+			tcpostgres.WithUsername("test"),
+			tcpostgres.WithPassword("test"),
+			tcpostgres.BasicWaitStrategies(),
+		)
+		if err != nil {
+			setupErr = fmt.Errorf("failed to start postgres container: %w", err)
+			return
+		}
+
+		host, err := container.Host(ctx)
+		if err != nil {
+			setupErr = fmt.Errorf("failed to get container host: %w", err)
+			return
+		}
+
+		port, err := container.MappedPort(ctx, "5432/tcp")
+		if err != nil {
+			setupErr = fmt.Errorf("failed to get mapped port: %w", err)
+			return
+		}
+
+		pool, err := pgxpool.New(ctx, fmt.Sprintf(
+			"host=%s port=%s dbname=devicestore_test user=test password=test sslmode=disable",
+			host, port.Port(),
+		))
+		if err != nil {
+			setupErr = fmt.Errorf("failed to create pgx pool: %w", err)
+			return
+		}
+
+		if err := postgres.RunMigration(ctx, pool); err != nil {
+			setupErr = fmt.Errorf("failed to run migrations: %w", err)
+			return
+		}
+
+		sharedTestPool = pool
+	})
+	require.NoError(t, setupErr, "failed to set up shared postgres test pool")
+
+	return sharedTestPool
+}
+
+// TestUpsert_SameTokenDifferentUser_ChangesOwner is the security-critical case:
+// a shared browser logging out and back in as someone else re-registers the
+// same FCM token. The token must change owner, leaving exactly one row, or the
+// new user receives the previous user's notifications.
+func TestUpsert_SameTokenDifferentUser_ChangesOwner(t *testing.T) {
+	ctx := context.Background()
+	repo := newTestDeviceRepo(t)
+
+	if aErr := repo.Upsert(ctx, entities.Device{
+		Token: "tok-1", UserID: "alice", Platform: "web",
+	}); aErr != nil {
+		t.Fatalf("upsert alice: %v", aErr)
+	}
+	if aErr := repo.Upsert(ctx, entities.Device{
+		Token: "tok-1", UserID: "bob", Platform: "web",
+	}); aErr != nil {
+		t.Fatalf("upsert bob: %v", aErr)
+	}
+
+	aliceDevices, aErr := repo.GetByUser(ctx, "alice")
+	if aErr != nil {
+		t.Fatalf("get alice: %v", aErr)
+	}
+	if len(aliceDevices) != 0 {
+		t.Fatalf("alice must have 0 devices after bob re-registered the token, got %d", len(aliceDevices))
+	}
+
+	bobDevices, aErr := repo.GetByUser(ctx, "bob")
+	if aErr != nil {
+		t.Fatalf("get bob: %v", aErr)
+	}
+	if len(bobDevices) != 1 {
+		t.Fatalf("bob must have exactly 1 device, got %d", len(bobDevices))
+	}
+}
+
+// TestUpsert_SameTokenTwice_OneRow covers the page-reload case: the browser
+// keeps its FCM token across reloads, so repeated registration must collapse
+// into one row or the user receives duplicate notifications.
+func TestUpsert_SameTokenTwice_OneRow(t *testing.T) {
+	ctx := context.Background()
+	repo := newTestDeviceRepo(t)
+
+	for i := 0; i < 10; i++ {
+		if aErr := repo.Upsert(ctx, entities.Device{
+			Token: "tok-reload", UserID: "alice", Platform: "web",
+		}); aErr != nil {
+			t.Fatalf("upsert #%d: %v", i, aErr)
+		}
+	}
+
+	devices, aErr := repo.GetByUser(ctx, "alice")
+	if aErr != nil {
+		t.Fatalf("get: %v", aErr)
+	}
+	if len(devices) != 1 {
+		t.Fatalf("10 registrations of the same token must yield 1 row, got %d", len(devices))
+	}
+}
+
+func TestGetByUser_NoDevices_ReturnsEmptyNotError(t *testing.T) {
+	ctx := context.Background()
+	repo := newTestDeviceRepo(t)
+
+	devices, aErr := repo.GetByUser(ctx, "nobody")
+	if aErr != nil {
+		t.Fatalf("a user with no devices must not be an error, got %v", aErr)
+	}
+	if len(devices) != 0 {
+		t.Fatalf("expected 0 devices, got %d", len(devices))
+	}
+}
+
+func TestDelete_NonexistentToken_NotAnError(t *testing.T) {
+	ctx := context.Background()
+	repo := newTestDeviceRepo(t)
+
+	if aErr := repo.Delete(ctx, "never-existed"); aErr != nil {
+		t.Fatalf("deleting a nonexistent token must be a no-op, got %v", aErr)
+	}
+}
+
+func TestDeleteStale_RemovesOnlyOldRows(t *testing.T) {
+	ctx := context.Background()
+	repo := newTestDeviceRepo(t)
+
+	if aErr := repo.Upsert(ctx, entities.Device{
+		Token: "tok-fresh", UserID: "alice", Platform: "web",
+	}); aErr != nil {
+		t.Fatalf("upsert: %v", aErr)
+	}
+
+	// Nothing is older than an hour ago, so nothing should be deleted.
+	deleted, aErr := repo.DeleteStale(ctx, time.Now().Add(-time.Hour))
+	if aErr != nil {
+		t.Fatalf("delete stale: %v", aErr)
+	}
+	if deleted != 0 {
+		t.Fatalf("expected 0 deleted, got %d", deleted)
+	}
+
+	// Everything is older than an hour from now.
+	deleted, aErr = repo.DeleteStale(ctx, time.Now().Add(time.Hour))
+	if aErr != nil {
+		t.Fatalf("delete stale: %v", aErr)
+	}
+	if deleted != 1 {
+		t.Fatalf("expected 1 deleted, got %d", deleted)
+	}
+}
