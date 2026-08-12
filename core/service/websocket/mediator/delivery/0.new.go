@@ -11,6 +11,7 @@ import (
 	wsSv "github.com/pipewave-dev/go-pkg/core/service/websocket"
 	msghub "github.com/pipewave-dev/go-pkg/core/service/websocket/msg-hub"
 	"github.com/pipewave-dev/go-pkg/core/service/websocket/server/gobwas"
+	"github.com/pipewave-dev/go-pkg/pkg/iplimit"
 	"github.com/pipewave-dev/go-pkg/pkg/metrics"
 	"github.com/pipewave-dev/go-pkg/pkg/queue"
 	workerpool "github.com/pipewave-dev/go-pkg/pkg/worker-pool"
@@ -58,7 +59,7 @@ func NewDI(i do.Injector) (wsSv.ServerDelivery, error) {
 		metrics:             metricsProvider.Metrics(),
 		connTracker:         newConnTracker(),
 		gobwasServer:        nil,
-		issueTokenIPLimiter: newIPRateLimiter(rate.Limit(rl.IssueTokenIPRate), rl.IssueTokenIPBurst),
+		issueTokenIPLimiter: iplimit.New(rate.Limit(rl.IssueTokenIPRate), rl.IssueTokenIPBurst),
 		anonInstanceSigner:  newAnonymousInstanceSigner(c.Env().AnonymousInstance.Secret),
 	}
 
@@ -118,7 +119,7 @@ type serverDelivery struct {
 
 	// issueTokenIPLimiter throttles POST /issue-tmp-token per client IP (the sole
 	// mint point for anonymous InstanceIDs).
-	issueTokenIPLimiter *ipRateLimiter
+	issueTokenIPLimiter *iplimit.Limiter
 
 	// anonInstanceSigner mints/verifies server-issued anonymous InstanceIDs.
 	anonInstanceSigner *anonymousInstanceSigner

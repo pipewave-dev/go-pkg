@@ -10,6 +10,7 @@ import (
 	moduledelivery "github.com/pipewave-dev/go-pkg/core/delivery/module"
 	"github.com/pipewave-dev/go-pkg/core/repository"
 	"github.com/pipewave-dev/go-pkg/core/service/business/monitoring"
+	"github.com/pipewave-dev/go-pkg/core/service/push"
 	ackmanager "github.com/pipewave-dev/go-pkg/core/service/websocket/ack-manager"
 	broadcastmsghandler "github.com/pipewave-dev/go-pkg/core/service/websocket/broadcast-msg-handler"
 	clientmsghandler "github.com/pipewave-dev/go-pkg/core/service/websocket/client-msg-handler"
@@ -30,6 +31,10 @@ import (
 	otelprovider "github.com/pipewave-dev/go-pkg/provider/otel-provider"
 	workerpoolprovider "github.com/pipewave-dev/go-pkg/provider/worker-pool-provider"
 
+	// Imported for its init(), which registers the "fcm" sender builder with
+	// package push. Without this blank import PUSH.PROVIDER=fcm would have no
+	// implementation to build and enabling push would fail at startup.
+	_ "github.com/pipewave-dev/go-pkg/core/service/push/fcm"
 	_ "github.com/pipewave-dev/go-pkg/shared/aerror"
 )
 
@@ -51,6 +56,9 @@ func injectionPackage(
 		do.Lazy(connectionmanager.NewDI),
 		do.Lazy(moduledelivery.NewDI),
 		do.Lazy(monitoring.NewDI),
+		// Yields a nil PushSender when PUSH.ENABLED is false; the mediator
+		// invokes it optionally and treats nil as "push disabled".
+		do.Lazy(push.NewDI),
 		do.Lazy(ackmanager.NewDI),
 		do.Lazy(broadcastmsghandler.NewDI),
 		do.Lazy(clientmsghandler.NewDI),

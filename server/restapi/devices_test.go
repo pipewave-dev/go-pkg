@@ -7,8 +7,32 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/pipewave-dev/go-pkg/core/delivery"
 	"github.com/pipewave-dev/go-pkg/shared/aerror"
 )
+
+// testDeviceCfg is a permissive throttle: rate-limit behaviour has its own
+// dedicated tests, and every other test here must not be perturbed by it.
+var testDeviceCfg = DeviceMuxConfig{IPRate: 1000, IPBurst: 1000}
+
+// deviceOnlyServices adapts fakeDeviceSvc to the full ExportedServices
+// surface NewDeviceMux takes. The embedded nil interface panics on anything
+// the device routes do not call, which is the intended blast radius. The two
+// device methods are forwarded explicitly rather than by embedding
+// *fakeDeviceSvc, because embedding both would make those selectors ambiguous
+// at equal depth and the type would satisfy no interface at all.
+type deviceOnlyServices struct {
+	delivery.ExportedServices
+	fake *fakeDeviceSvc
+}
+
+func (d deviceOnlyServices) RegisterDevice(ctx context.Context, userID, token, platform string) aerror.AError {
+	return d.fake.RegisterDevice(ctx, userID, token, platform)
+}
+
+func (d deviceOnlyServices) UnregisterDevice(ctx context.Context, userID, token string) aerror.AError {
+	return d.fake.UnregisterDevice(ctx, userID, token)
+}
 
 type fakeDeviceSvc struct {
 	registeredUserID string
@@ -48,7 +72,7 @@ func TestNewDeviceMux_NilInspect_Panics(t *testing.T) {
 			t.Fatal("expected NewDeviceMux to panic with a nil InspectToken")
 		}
 	}()
-	NewDeviceMux(nil, nil)
+	NewDeviceMux(nil, nil, testDeviceCfg)
 }
 
 // TestRegister_NoAuth_401 proves the endpoint is not open.
@@ -264,3 +288,228 @@ func TestUnregister_Anonymous_401(t *testing.T) {
 	}
 }
 
+// TestClientMux_DeviceRoutesWinOverCatchAll is the mounting proof for the
+// container wiring in cmd/pipewave-server/main.go.
+//
+// The core registers "/" on the client mux as a catch-all (see
+// core/delivery/module/2.1.mux.go), and the device mux is mounted onto that
+// same live mux. Go 1.22+ ServeMux is documented to prefer the more specific
+// pattern, but "documented" is not "verified in this assembly" — a real
+// request is issued through a mux assembled exactly the way main.go
+// assembles it, and the assertion is that the device handler ran (the fake
+// service was called), not merely that some handler returned 200.
+func TestClientMux_DeviceRoutesWinOverCatchAll(t *testing.T) {
+	catchAllHit := false
+	// Mirrors the core's client mux: "/" catches everything.
+	clientMux := http.NewServeMux()
+	clientMux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		catchAllHit = true
+		w.WriteHeader(http.StatusTeapot)
+	})
+
+	svc := &fakeDeviceSvc{}
+	deviceMux := NewDeviceMux(deviceOnlyServices{fake: svc}, okInspect, testDeviceCfg)
+	// Exactly the two Handle calls main.go makes.
+	clientMux.Handle("/api/v1/devices", deviceMux)
+	clientMux.Handle("/api/v1/devices/", deviceMux)
+
+	srv := httptest.NewServer(clientMux)
+	defer srv.Close()
+
+	t.Run("POST /api/v1/devices reaches the device handler", func(t *testing.T) {
+		catchAllHit = false
+		req, err := http.NewRequest(http.MethodPost, srv.URL+"/api/v1/devices",
+			strings.NewReader(`{"fcm_token":"tok-1","platform":"web"}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Authorization", "Bearer alice-token")
+
+		resp, err := srv.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+
+		if catchAllHit {
+			t.Fatal(`the "/" catch-all handled the request — the device route did not take precedence`)
+		}
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("expected 200 from the device handler, got %d", resp.StatusCode)
+		}
+		if !svc.registeredCalled {
+			t.Fatal("RegisterDevice was never called — the request did not reach the device handler")
+		}
+		if svc.registeredUserID != "alice" {
+			t.Fatalf("expected userID from inspected token, got %q", svc.registeredUserID)
+		}
+	})
+
+	t.Run("DELETE /api/v1/devices/{token} reaches the device handler", func(t *testing.T) {
+		catchAllHit = false
+		req, err := http.NewRequest(http.MethodDelete, srv.URL+"/api/v1/devices/tok-1", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Authorization", "Bearer alice-token")
+
+		resp, err := srv.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+
+		if catchAllHit {
+			t.Fatal(`the "/" catch-all handled the DELETE — the device route did not take precedence`)
+		}
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("expected 200, got %d", resp.StatusCode)
+		}
+		if !svc.unregisterCalled {
+			t.Fatal("UnregisterDevice was never called — the request did not reach the device handler")
+		}
+		// The {token} wildcard must survive being mounted under the catch-all.
+		if svc.unregisterToken != "tok-1" {
+			t.Fatalf("expected path token tok-1, got %q", svc.unregisterToken)
+		}
+	})
+
+	t.Run("unrelated paths still fall through to the catch-all", func(t *testing.T) {
+		catchAllHit = false
+		resp, err := srv.Client().Get(srv.URL + "/gw")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+
+		if !catchAllHit {
+			t.Fatal("mounting the device mux must not steal traffic from the core's catch-all")
+		}
+	})
+}
+
+// TestDeviceThrottle_Returns429 proves the per-IP throttle actually kicks in.
+//
+// The endpoint is unauthenticated at the edge and each request costs the
+// customer's backend one synchronous inspect_token webhook, so the throttle
+// is the only thing standing between an anonymous attacker and an
+// amplification attack on that backend.
+func TestDeviceThrottle_Returns429(t *testing.T) {
+	svc := &fakeDeviceSvc{}
+	inspectCalls := 0
+	countingInspect := func(ctx context.Context, token string, h http.Header) (string, bool, map[string]string, error) {
+		inspectCalls++
+		return "alice", false, nil, nil
+	}
+
+	// Burst of 2: the 3rd immediate request from the same IP must be rejected.
+	mux := NewDeviceMux(deviceOnlyServices{fake: svc}, countingInspect,
+		DeviceMuxConfig{IPRate: 1, IPBurst: 2})
+
+	post := func() int {
+		w := httptest.NewRecorder()
+		r := httptest.NewRequest(http.MethodPost, "/api/v1/devices",
+			strings.NewReader(`{"fcm_token":"tok-1","platform":"web"}`))
+		r.RemoteAddr = "203.0.113.5:12345"
+		r.Header.Set("Authorization", "Bearer alice-token")
+		mux.ServeHTTP(w, r)
+		return w.Code
+	}
+
+	if code := post(); code != http.StatusOK {
+		t.Fatalf("request 1 should be allowed within burst, got %d", code)
+	}
+	if code := post(); code != http.StatusOK {
+		t.Fatalf("request 2 should be allowed within burst, got %d", code)
+	}
+	if code := post(); code != http.StatusTooManyRequests {
+		t.Fatalf("request 3 should be throttled with 429, got %d", code)
+	}
+
+	// The throttle must run BEFORE authenticate(), otherwise it fails to
+	// protect the very thing it exists to protect: the backend webhook.
+	if inspectCalls != 2 {
+		t.Fatalf("throttled request must not spend an inspect_token webhook: "+
+			"expected 2 inspect calls for 3 requests, got %d", inspectCalls)
+	}
+}
+
+// TestDeviceThrottle_PerIPNotGlobal: one abusive client must not lock out
+// everyone else.
+func TestDeviceThrottle_PerIPNotGlobal(t *testing.T) {
+	mux := NewDeviceMux(deviceOnlyServices{fake: &fakeDeviceSvc{}}, okInspect,
+		DeviceMuxConfig{IPRate: 1, IPBurst: 1})
+
+	postFrom := func(remoteAddr string) int {
+		w := httptest.NewRecorder()
+		r := httptest.NewRequest(http.MethodPost, "/api/v1/devices",
+			strings.NewReader(`{"fcm_token":"tok-1","platform":"web"}`))
+		r.RemoteAddr = remoteAddr
+		r.Header.Set("Authorization", "Bearer alice-token")
+		mux.ServeHTTP(w, r)
+		return w.Code
+	}
+
+	if code := postFrom("203.0.113.5:1111"); code != http.StatusOK {
+		t.Fatalf("first IP's first request should be allowed, got %d", code)
+	}
+	if code := postFrom("203.0.113.5:2222"); code != http.StatusTooManyRequests {
+		t.Fatalf("first IP's second request should be throttled, got %d", code)
+	}
+	if code := postFrom("198.51.100.9:3333"); code != http.StatusOK {
+		t.Fatalf("a different IP must not be throttled by the first IP's bucket, got %d", code)
+	}
+}
+
+// TestDeviceThrottle_AppliesToDelete: the DELETE route makes the same
+// inspect_token call, so it needs the same protection.
+func TestDeviceThrottle_AppliesToDelete(t *testing.T) {
+	mux := NewDeviceMux(deviceOnlyServices{fake: &fakeDeviceSvc{}}, okInspect,
+		DeviceMuxConfig{IPRate: 1, IPBurst: 1})
+
+	del := func() int {
+		w := httptest.NewRecorder()
+		r := httptest.NewRequest(http.MethodDelete, "/api/v1/devices/tok-1", nil)
+		r.RemoteAddr = "203.0.113.7:5555"
+		r.Header.Set("Authorization", "Bearer alice-token")
+		mux.ServeHTTP(w, r)
+		return w.Code
+	}
+
+	if code := del(); code != http.StatusOK {
+		t.Fatalf("first DELETE should be allowed, got %d", code)
+	}
+	if code := del(); code != http.StatusTooManyRequests {
+		t.Fatalf("second immediate DELETE should be throttled with 429, got %d", code)
+	}
+}
+
+// TestDeviceThrottle_UsesConfiguredProxyHeader: behind a proxy, RemoteAddr is
+// the proxy's IP for every caller, so without honouring the configured header
+// the entire fleet would share one bucket and throttle as a single client.
+func TestDeviceThrottle_UsesConfiguredProxyHeader(t *testing.T) {
+	mux := NewDeviceMux(deviceOnlyServices{fake: &fakeDeviceSvc{}}, okInspect,
+		DeviceMuxConfig{IPRate: 1, IPBurst: 1, IPHeader: "X-Forwarded-For"})
+
+	postAs := func(fwd string) int {
+		w := httptest.NewRecorder()
+		r := httptest.NewRequest(http.MethodPost, "/api/v1/devices",
+			strings.NewReader(`{"fcm_token":"tok-1","platform":"web"}`))
+		// Same proxy IP for both callers — only the header distinguishes them.
+		r.RemoteAddr = "10.0.0.1:9999"
+		r.Header.Set("X-Forwarded-For", fwd)
+		r.Header.Set("Authorization", "Bearer alice-token")
+		mux.ServeHTTP(w, r)
+		return w.Code
+	}
+
+	if code := postAs("198.51.100.1"); code != http.StatusOK {
+		t.Fatalf("first real client should be allowed, got %d", code)
+	}
+	if code := postAs("198.51.100.2"); code != http.StatusOK {
+		t.Fatalf("a second real client behind the same proxy must get its own bucket, got %d", code)
+	}
+	if code := postAs("198.51.100.1"); code != http.StatusTooManyRequests {
+		t.Fatalf("the first client's second request should be throttled, got %d", code)
+	}
+}

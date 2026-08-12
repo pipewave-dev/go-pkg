@@ -78,6 +78,86 @@ In `pubsub` mode:
 
 See `examples/pubsub-backend` for a working example backend.
 
+### Push notifications (FCM)
+
+FCM only accepts **device tokens** — it has no notion of sending to a user, and
+Google is explicit that maintaining the user→token mapping is the application
+server's job. Pipewave implements that layer and can optionally push when the
+target user has no active connection.
+
+Enable with `PUSH.ENABLED: true` and point `PUSH.FCM.SERVICE_ACCOUNT_JSON` at
+the service account key file.
+
+**`SERVICE_ACCOUNT_JSON` is a file path, not the JSON body.** It has to be:
+env-var overrides are currently non-functional (the known `pkg/koanf` bug noted
+under [Config](#config) above), so the credential must come from a mounted
+file. The container also needs network egress to `fcm.googleapis.com`.
+
+Push is **disabled by default**. A deployment with no `PUSH` block starts and
+behaves exactly as it did before this feature existed.
+
+**Registering a device** (client-facing, authenticated with the end user's own
+token — served on the *client* listener, not the admin one):
+
+```bash
+curl -X POST https://your-host/api/v1/devices \
+  -H "Authorization: Bearer <user-token>" \
+  -d '{"fcm_token":"<token-from-firebase-js-sdk>","platform":"web"}'
+```
+
+```bash
+curl -X DELETE https://your-host/api/v1/devices/<fcm_token> \
+  -H "Authorization: Bearer <user-token>"
+```
+
+`user_id` is **always** taken from the inspected token and never read from the
+request body, so a caller cannot register a device against someone else's user
+id.
+
+These two routes carry no admin API key, and each request triggers one
+synchronous `inspect_token` webhook to your backend — so they are throttled per
+client IP via `RATE_LIMITER.DEVICE_IP_RATE` / `DEVICE_IP_BURST` (defaults `2`
+and `10`), returning **429** when exceeded. Behind a proxy, also set
+`EXTRACT_HEADER.IP_HEADER`, otherwise every client shares the proxy's bucket and
+the whole fleet throttles as a single caller.
+
+**Sending with a push fallback:**
+
+```bash
+curl -X POST https://your-host:8081/api/v1/messages/user \
+  -H "Authorization: Bearer <admin-api-key>" \
+  -d '{"user_id":"alice","msg_type":"chat","payload":"aGVsbG8=",
+       "push":{"title":"New message","body":"You have 1 message"}}'
+```
+
+No `push` field → **never** pushes. That is the default.
+
+#### Known limitations — read before enabling
+
+These are real constraints, not caveats to skim:
+
+- **"Offline" means `CountActiveConnections == 0`, nothing more.** Pipewave
+  cannot distinguish "closed the app" from "briefly lost signal", so a user who
+  is mid-reconnect may receive **both** the websocket message and a push. This
+  is a deliberate trade-off: a duplicate notification beats a missed one.
+- **A tab that is open but frozen by the browser will NOT get a push.** Its
+  connection still counts as active, so the offline condition is not met.
+- **Push is best-effort.** A push failure never fails `SendToUser`.
+- **Only `UNREGISTERED` reaps a token.** `INVALID_ARGUMENT` is never treated as
+  a dead token, because FCM also returns it for a malformed payload — reaping on
+  it would delete every recipient's token on a single bad message.
+- **FCM caps 240 messages/minute/device.** Do not mirror every realtime event to
+  push.
+- **`push` combined with `ack_timeout_ms` is rejected with 400.** Waiting for an
+  ack from a user who is offline is a contradiction.
+- Nothing calls `DeleteStale` yet, so `PUSH.STALE_AFTER` is inert until a
+  periodic sweep job is wired up; stale device rows accumulate.
+
+**Web client requirements:** HTTPS, `firebase-messaging-sw.js` served from the
+**root** of the domain, a VAPID key, and `Notification.requestPermission()`.
+**iOS Safari requires 16.4+ AND Add to Home Screen** — a normal Safari tab
+cannot receive push at all.
+
 ### Callback contract
 
 Every webhook is an HTTP POST to `SERVER.CALLBACKS.BASE_URL` with a signed

@@ -4,7 +4,10 @@ import (
 	"context"
 	"net/http"
 
+	"golang.org/x/time/rate"
+
 	"github.com/pipewave-dev/go-pkg/core/delivery"
+	"github.com/pipewave-dev/go-pkg/pkg/iplimit"
 	"github.com/pipewave-dev/go-pkg/shared/aerror"
 )
 
@@ -41,6 +44,21 @@ type registerDeviceReq struct {
 	Platform string `json:"platform"`
 }
 
+// DeviceMuxConfig tunes the per-IP throttle in front of the device endpoints.
+// The zero value is not usable — the container fills it from
+// RATE_LIMITER.DEVICE_IP_RATE / DEVICE_IP_BURST, which carry defaults.
+type DeviceMuxConfig struct {
+	// IPRate/IPBurst bound requests per client IP. See the throttle rationale
+	// on NewDeviceMux.
+	IPRate  int
+	IPBurst int
+	// IPHeader is the proxy header carrying the real client IP (e.g.
+	// X-Forwarded-For). Empty means trust RemoteAddr only. Must match
+	// EXTRACT_HEADER.IP_HEADER, otherwise every request behind a proxy shares
+	// one bucket (the proxy's IP) and the whole fleet throttles as one client.
+	IPHeader string
+}
+
 // NewDeviceMux builds the device-registration API.
 //
 // Unlike every other REST endpoint in this package, these are CLIENT-facing:
@@ -50,7 +68,13 @@ type registerDeviceReq struct {
 // from the inspected token and is NEVER read from the request body —
 // otherwise any caller could register a device against someone else's user
 // id and hijack their notifications.
-func NewDeviceMux(svc delivery.ExportedServices, inspect InspectTokenFn) *http.ServeMux {
+//
+// Because there is no API key at the edge, every request reaching these
+// handlers costs the customer's backend ONE synchronous inspect_token
+// webhook — an attacker needs no credentials to make Pipewave hammer that
+// backend. So the routes sit behind a per-IP throttle, exactly as
+// /issue-tmp-token does for the same reason (both share pkg/iplimit).
+func NewDeviceMux(svc delivery.ExportedServices, inspect InspectTokenFn, cfg DeviceMuxConfig) *http.ServeMux {
 	// Fail closed at construction, not at request time: this is an
 	// unauthenticated, internet-facing endpoint, so a misconfigured deployment
 	// (nil InspectToken) must never reach a live request path — that would
@@ -61,11 +85,29 @@ func NewDeviceMux(svc delivery.ExportedServices, inspect InspectTokenFn) *http.S
 	}
 
 	h := &deviceHandlers{svc: svc, inspect: inspect}
+	throttle := newDeviceThrottle(cfg)
 
 	mux := http.NewServeMux()
-	mux.HandleFunc("POST /api/v1/devices", h.register)
-	mux.HandleFunc("DELETE /api/v1/devices/{token}", h.unregister)
+	mux.Handle("POST /api/v1/devices", throttle(http.HandlerFunc(h.register)))
+	mux.Handle("DELETE /api/v1/devices/{token}", throttle(http.HandlerFunc(h.unregister)))
 	return mux
+}
+
+// newDeviceThrottle returns middleware rejecting over-rate callers with 429,
+// before the handler can spend an inspect_token webhook on them.
+func newDeviceThrottle(cfg DeviceMuxConfig) func(http.Handler) http.Handler {
+	limiter := iplimit.New(rate.Limit(cfg.IPRate), cfg.IPBurst)
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			// Throttle first: the point is to not reach authenticate(), which
+			// is what makes the outbound webhook call.
+			if !limiter.Allow(iplimit.ClientIP(r, cfg.IPHeader)) {
+				writeTooManyRequests(w)
+				return
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
 }
 
 type deviceHandlers struct {

@@ -216,6 +216,17 @@ type RateLimiterT struct {
 	// client-chosen (see ai-feedback/06-anonymous-ratelimit-session-bypass.md).
 	IssueTokenIPRate  int `koanf:"ISSUE_TOKEN_IP_RATE"`
 	IssueTokenIPBurst int `koanf:"ISSUE_TOKEN_IP_BURST"`
+
+	// DeviceIPRate/Burst throttle the client-facing device endpoints
+	// (POST /api/v1/devices, DELETE /api/v1/devices/{token}) per client IP.
+	// Those endpoints sit on the client listener with no admin API key in
+	// front of them, and each request triggers ONE synchronous inspect_token
+	// webhook to the customer's backend — so without a throttle they are an
+	// amplification vector against that backend. Registering a device is a
+	// rare, human-paced action, so the defaults are tighter than the
+	// issue-token ones.
+	DeviceIPRate  int `koanf:"DEVICE_IP_RATE"`
+	DeviceIPBurst int `koanf:"DEVICE_IP_BURST"`
 }
 
 func (r *RateLimiterT) validate() {
@@ -243,6 +254,12 @@ func (r *RateLimiterT) validate() {
 	if r.IssueTokenIPBurst < r.IssueTokenIPRate {
 		panic("rate limiter issue-token IP burst must be greater than or equal to issue-token IP rate")
 	}
+	if r.DeviceIPRate <= 0 {
+		panic("rate limiter device IP rate must be greater than 0")
+	}
+	if r.DeviceIPBurst < r.DeviceIPRate {
+		panic("rate limiter device IP burst must be greater than or equal to device IP rate")
+	}
 }
 
 func (r *RateLimiterT) loadDefault() {
@@ -269,6 +286,15 @@ func (r *RateLimiterT) loadDefault() {
 	}
 	if r.IssueTokenIPBurst == 0 {
 		r.IssueTokenIPBurst = 20
+	}
+	// Deliberately tighter than the issue-token defaults: registering or
+	// removing a device is a rare, human-paced action, while /issue-tmp-token
+	// is on the normal connect path.
+	if r.DeviceIPRate == 0 {
+		r.DeviceIPRate = 2
+	}
+	if r.DeviceIPBurst == 0 {
+		r.DeviceIPBurst = 10
 	}
 }
 

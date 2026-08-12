@@ -44,8 +44,15 @@ func main() {
 		fatal("load server config", err)
 	}
 
+	// Held in a variable (rather than inlined) because the core config it
+	// parses — RATE_LIMITER, EXTRACT_HEADER — is also needed below to
+	// configure the device endpoint's throttle. ModuleDelivery exposes no
+	// Env() accessor, and loading the YAML a second time would risk the two
+	// copies drifting.
+	coreCfg := pipewave.ConfigFromYAML(files)
+
 	pw := pipewave.New(pipewave.PipewaveConfig{
-		ConfigStore:       pipewave.ConfigFromYAML(files),
+		ConfigStore:       coreCfg,
 		RepositoryFactory: repoAdapter(srvCfg.Repository),
 		QueueFactory:      queuevalkey.QueueValkey,
 		PubsubFactory:     pubsubvalkey.PubsubValkey,
@@ -152,13 +159,36 @@ func main() {
 		fnsCfg.InspectTokenOverride = inspector.InspectToken
 	}
 
-	pw.SetFns(serverfns.New(syncCaller, asyncTransport, fnsCfg))
+	fns := serverfns.New(syncCaller, asyncTransport, fnsCfg)
+	pw.SetFns(fns)
 
 	if err := pw.RunMigration(); err != nil {
 		fatal("run migration", err)
 	}
 
-	clientSrv := &http.Server{Addr: srvCfg.ClientAddr, Handler: pw.Mux()}
+	// Device registration is CLIENT-facing: it authenticates with the end
+	// user's own token via InspectToken, so it must sit on the client
+	// listener, NOT behind the admin listener's shared Bearer API key (an end
+	// user must never hold that key). Mounting onto pw.Mux() works because
+	// the core registers "/" as a catch-all and Go 1.22+ ServeMux gives the
+	// more specific "/api/v1/devices" patterns precedence — asserted by
+	// TestClientMux_DeviceRoutesWinOverCatchAll rather than assumed.
+	//
+	// fns.InspectToken is the same func /issue-tmp-token uses (it is what
+	// SetFns just installed as c.Env().Fns). NewDeviceMux panics on a nil
+	// one, which is the intended fail-closed behaviour for an endpoint with
+	// no API key in front of it.
+	coreEnv := coreCfg.Env()
+	deviceMux := restapi.NewDeviceMux(pw.Services(), fns.InspectToken, restapi.DeviceMuxConfig{
+		IPRate:   coreEnv.RateLimiter.DeviceIPRate,
+		IPBurst:  coreEnv.RateLimiter.DeviceIPBurst,
+		IPHeader: coreEnv.ExtractHeader.IpHeader,
+	})
+	clientMux := pw.Mux()
+	clientMux.Handle("/api/v1/devices", deviceMux)
+	clientMux.Handle("/api/v1/devices/", deviceMux)
+
+	clientSrv := &http.Server{Addr: srvCfg.ClientAddr, Handler: clientMux}
 	muxCfg := restapi.MuxConfig{APIKeys: srvCfg.APIKeys}
 	if signer != nil {
 		muxCfg.PublicKey = signer.PublicKey()
