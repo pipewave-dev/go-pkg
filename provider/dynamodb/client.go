@@ -50,6 +50,30 @@ func tablesSchema(cfg configprovider.ConfigStore) []dynamodb.CreateTableParams {
 				AttributeType: types.ScalarAttributeTypeS,
 			},
 		},
+		// devices
+		// PK: Token (S) — the FCM registration token, globally unique.
+		// GSI-1 DeviceUserIndex: UserID (S) — fanout to a user's devices.
+		//
+		// Keyed by token, not (UserID, InstanceID): a browser keeps its FCM
+		// token across reloads while InstanceID is regenerated each load, so
+		// keying by InstanceID would create one row per reload and deliver
+		// duplicate notifications.
+		{
+			TableName: tables.Device,
+			PartitionKey: dynamodb.KeySchema{
+				AttributeName: "Token",
+				AttributeType: types.ScalarAttributeTypeS,
+			},
+			GSIs: []dynamodb.IndexSchema{
+				{
+					IndexName: "DeviceUserIndex",
+					PartitionKey: dynamodb.KeySchema{
+						AttributeName: "UserID",
+						AttributeType: types.ScalarAttributeTypeS,
+					},
+				},
+			},
+		},
 		// fcm_device
 		// PK: UserID (S), SK: InstanceID (S)
 		// Queries:

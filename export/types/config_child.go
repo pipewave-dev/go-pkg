@@ -422,4 +422,16 @@ type DynamoTables struct {
 	UNoti            string `koanf:"U_NOTI"`
 	NotiTimeBucket   string `koanf:"NOTI_TIME_BUCKET"`
 	PendingMessage   string `koanf:"PENDING_MESSAGE"`
+	Device           string `koanf:"DEVICE"`
+}
+
+func (t *DynamoTables) loadDefault() {
+	// Device is defaulted because it was added after the existing deployments
+	// wrote their config: an unset name would otherwise reach DynamoDB as an
+	// empty table name and fail every device call at runtime, including the
+	// startup migration. The other table names predate this and are left
+	// alone, so their existing config keeps deciding.
+	if t.Device == "" {
+		t.Device = "devices"
+	}
 }

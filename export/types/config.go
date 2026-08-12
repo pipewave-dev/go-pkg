@@ -52,6 +52,7 @@ func (e *EnvType) LoadDefault() {
 		e.Metrics = &MetricsT{}
 	}
 	e.Metrics.loadDefault()
+	e.DynamoDB.Tables.loadDefault()
 }
 
 // ensureNonNil allocates zero-value sub-configs for any block missing from
