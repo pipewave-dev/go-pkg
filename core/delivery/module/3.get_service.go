@@ -54,7 +54,24 @@ func (g *getServices) SendToUser(ctx context.Context, userID string, msgType str
 	return g.wsService.SendToUser(ctx, userID, msgType, payload, opts...)
 }
 
+// validDevicePlatforms mirrors the enum documented on entities.Device.Platform.
+var validDevicePlatforms = map[string]bool{
+	"web":     true,
+	"ios":     true,
+	"android": true,
+}
+
 func (g *getServices) RegisterDevice(ctx context.Context, userID string, token string, platform string) aerror.AError {
+	if userID == "" {
+		return aerror.New(ctx, aerror.ErrValidateRequired, nil)
+	}
+	if token == "" {
+		return aerror.New(ctx, aerror.ErrValidateRequired, nil)
+	}
+	if !validDevicePlatforms[platform] {
+		return aerror.New(ctx, aerror.ErrValidateOneOf, nil)
+	}
+
 	return g.repo.Device().Upsert(ctx, entities.Device{
 		Token:    token,
 		UserID:   userID,
@@ -63,6 +80,9 @@ func (g *getServices) RegisterDevice(ctx context.Context, userID string, token s
 }
 
 func (g *getServices) UnregisterDevice(ctx context.Context, token string) aerror.AError {
+	if token == "" {
+		return aerror.New(ctx, aerror.ErrValidateRequired, nil)
+	}
 	return g.repo.Device().Delete(ctx, token)
 }
 

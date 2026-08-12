@@ -83,6 +83,10 @@ func (h *handlers) sendToUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if req.AckTimeoutMs > 0 {
+		if req.Push != nil {
+			writeBadRequest(w, "push is not supported with ack_timeout_ms")
+			return
+		}
 		acked, aErr := h.svc.SendToUserWithAck(r.Context(), req.UserID, req.MsgType, req.Payload,
 			time.Duration(req.AckTimeoutMs)*time.Millisecond)
 		if aErr != nil {
