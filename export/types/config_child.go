@@ -410,17 +410,51 @@ func (m *MetricsT) ValidateForTest() { m.validate() }
 // LoadDefaultForTest exposes loadDefault() to the types_test package.
 func (m *MetricsT) LoadDefaultForTest() { m.loadDefault() }
 
+// PushT configures outbound push notifications.
+//
+// Disabled by default: with ENABLED false, a caller passing a push option is
+// ignored (and logged), so existing deployments behave exactly as before.
+type PushT struct {
+	Enabled  bool     `koanf:"ENABLED"`
+	Provider string   `koanf:"PROVIDER"`
+	FCM      PushFCMT `koanf:"FCM"`
+	// StaleAfter bounds how long an unseen device registration is kept.
+	// Google treats a registration inactive for a month as stale.
+	StaleAfter time.Duration `koanf:"STALE_AFTER"`
+}
+
+type PushFCMT struct {
+	// ServiceAccountJSON is a filesystem path, not the JSON body: env-var
+	// overrides are currently broken (known pkg/koanf bug, see README.md), so
+	// the credential must come from a mounted file.
+	ServiceAccountJSON string `koanf:"SERVICE_ACCOUNT_JSON"`
+}
+
+func (p *PushT) loadDefault() {
+	if p.Provider == "" {
+		p.Provider = "fcm"
+	}
+	if p.StaleAfter == 0 {
+		p.StaleAfter = 30 * 24 * time.Hour
+	}
+}
+
+func (p *PushT) validate() {
+	if !p.Enabled {
+		return
+	}
+	if p.Provider != "fcm" {
+		panic("PUSH.PROVIDER must be \"fcm\" when PUSH.ENABLED is true")
+	}
+	if p.FCM.ServiceAccountJSON == "" {
+		panic("PUSH.FCM.SERVICE_ACCOUNT_JSON is required when PUSH.ENABLED is true")
+	}
+}
+
 // DynamoTables contains DynamoDB table name configurations
 type DynamoTables struct {
 	ActiveConnection string `koanf:"ACTIVE_CONNECTION"`
-	FcmDevice        string `koanf:"FCM_DEVICE"`
-	Group            string `koanf:"GROUP"`
 	User             string `koanf:"USER"`
-	UserGroup        string `koanf:"USER_GROUP"`
-	NotiContent      string `koanf:"NOTI_CONTENT"`
-	GNoti            string `koanf:"G_NOTI"`
-	UNoti            string `koanf:"U_NOTI"`
-	NotiTimeBucket   string `koanf:"NOTI_TIME_BUCKET"`
 	PendingMessage   string `koanf:"PENDING_MESSAGE"`
 	Device           string `koanf:"DEVICE"`
 }
