@@ -6,6 +6,7 @@ import (
 
 	"github.com/pipewave-dev/go-pkg/core/repository"
 	repo "github.com/pipewave-dev/go-pkg/core/repository"
+	"github.com/pipewave-dev/go-pkg/core/service/push"
 	wsSv "github.com/pipewave-dev/go-pkg/core/service/websocket"
 	ackmanager "github.com/pipewave-dev/go-pkg/core/service/websocket/ack-manager"
 	br "github.com/pipewave-dev/go-pkg/core/service/websocket/broadcast"
@@ -31,6 +32,11 @@ func NewDI(i do.Injector) (wsSv.WsService, error) {
 	msgHubSvc := do.MustInvoke[msghub.MessageHubSvc](i)
 	shutdownSignal := do.MustInvoke[*msghub.ShutdownSignal](i)
 
+	// Optional invoke, unlike the MustInvoke calls above: push is opt-in, so on a
+	// deployment that never registers a PushSender this must yield a nil sender
+	// rather than panicking. maybePush treats nil as "push disabled".
+	pushSender, _ := do.Invoke[push.PushSender](i)
+
 	ins := &mediatorSvc{
 		c:                c,
 		activeConnRepo:   repo.ActiveConnStore(),
@@ -43,6 +49,9 @@ func NewDI(i do.Injector) (wsSv.WsService, error) {
 		ackManager:     ackMgr,
 		msgHubSvc:      msgHubSvc,
 		shutdownSignal: shutdownSignal,
+
+		deviceRepo: repo.Device(),
+		pushSender: pushSender,
 	}
 
 	br.StartSubscribers(ins.broadcastHandler, c, pubsubAdapter, otelProvider, cleanupTask)
@@ -71,6 +80,11 @@ type mediatorSvc struct {
 	ackManager       *ackmanager.AckManager
 	msgHubSvc        msghub.MessageHubSvc
 	shutdownSignal   *msghub.ShutdownSignal
+
+	// deviceRepo and pushSender drive the optional push fallback. pushSender is
+	// nil when push is not registered, which disables the fallback entirely.
+	deviceRepo repo.DeviceStore
+	pushSender push.PushSender
 
 	// tmp fields for shutdown logic
 	transferingConns []connectionInfo
