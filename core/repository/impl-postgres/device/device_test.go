@@ -170,6 +170,79 @@ func TestUpsert_SameTokenTwice_OneRow(t *testing.T) {
 	}
 }
 
+// TestUpsert_ReRegistration_PreservesCreatedAt pins a CROSS-BACKEND PARITY
+// CONTRACT, which is why it asserts something the SQL only expresses by
+// omission.
+//
+// The Postgres upsert deliberately leaves created_at out of its ON CONFLICT
+// SET list, so a re-registration refreshes user_id/platform/last_seen_at but
+// keeps the original created_at. The DynamoDB backend then hand-reproduces
+// that behavior with Set(FieldCreatedAt, IfNotExists(FieldCreatedAt, now)) —
+// see core/repository/impl-dynamodb/device/exprbuilder/0.2.creator.go, whose
+// comment cites the Postgres behavior as the thing it is matching.
+//
+// Without this test the parity is held together only by that comment: someone
+// "tidying" the SQL by adding created_at = $4 to the SET list would silently
+// make the two backends disagree, and nothing would fail.
+func TestUpsert_ReRegistration_PreservesCreatedAt(t *testing.T) {
+	ctx := context.Background()
+	repo := newTestDeviceRepo(t)
+
+	const token = "tok-rereg"
+
+	if aErr := repo.Upsert(ctx, entities.Device{
+		Token: token, UserID: "alice", Platform: "web",
+	}); aErr != nil {
+		t.Fatalf("first upsert: %v", aErr)
+	}
+
+	devices, aErr := repo.GetByUser(ctx, "alice")
+	if aErr != nil {
+		t.Fatalf("get after first upsert: %v", aErr)
+	}
+	if len(devices) != 1 {
+		t.Fatalf("expected exactly 1 device after first upsert, got %d", len(devices))
+	}
+	firstCreatedAt := devices[0].CreatedAt
+	firstLastSeenAt := devices[0].LastSeenAt
+
+	// Upsert stamps both columns from a Go time.Now(), so a short sleep is
+	// enough to make the second write's timestamp strictly greater. Kept small
+	// deliberately: this needs a measurable delta, not a realistic interval.
+	time.Sleep(20 * time.Millisecond)
+
+	// Same token, different platform — the platform change proves the other
+	// columns DO get refreshed, so an unchanged created_at is a real
+	// preservation rather than the whole UPDATE silently not running.
+	if aErr := repo.Upsert(ctx, entities.Device{
+		Token: token, UserID: "alice", Platform: "ios",
+	}); aErr != nil {
+		t.Fatalf("second upsert: %v", aErr)
+	}
+
+	devices, aErr = repo.GetByUser(ctx, "alice")
+	if aErr != nil {
+		t.Fatalf("get after second upsert: %v", aErr)
+	}
+	if len(devices) != 1 {
+		t.Fatalf("re-registration must not create a second row, got %d", len(devices))
+	}
+
+	got := devices[0]
+
+	if !got.CreatedAt.Equal(firstCreatedAt) {
+		t.Fatalf("created_at must survive re-registration (DynamoDB's IfNotExists mirrors this): was %v, now %v",
+			firstCreatedAt, got.CreatedAt)
+	}
+	if !got.LastSeenAt.After(firstLastSeenAt) {
+		t.Fatalf("last_seen_at must advance on re-registration: was %v, now %v",
+			firstLastSeenAt, got.LastSeenAt)
+	}
+	if got.Platform != "ios" {
+		t.Fatalf("platform must be refreshed on re-registration, got %q", got.Platform)
+	}
+}
+
 func TestGetByUser_NoDevices_ReturnsEmptyNotError(t *testing.T) {
 	ctx := context.Background()
 	repo := newTestDeviceRepo(t)

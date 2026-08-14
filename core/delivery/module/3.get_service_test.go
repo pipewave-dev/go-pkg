@@ -3,9 +3,12 @@ package moduledelivery
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/pipewave-dev/go-pkg/core/domain/entities"
 	"github.com/pipewave-dev/go-pkg/core/repository"
+	types "github.com/pipewave-dev/go-pkg/export/types"
+	configprovider "github.com/pipewave-dev/go-pkg/provider/config-provider"
 	"github.com/pipewave-dev/go-pkg/shared/aerror"
 	"github.com/stretchr/testify/require"
 )
@@ -41,6 +44,17 @@ type fakeDeviceStore struct {
 	deletedUserID *string
 	deletedToken  *string
 	deleteErr     aerror.AError
+
+	deleteStaleCalled bool
+	deleteStaleCutoff time.Time
+	deleteStaleCount  int
+	deleteStaleErr    aerror.AError
+}
+
+func (f *fakeDeviceStore) DeleteStale(ctx context.Context, before time.Time) (int, aerror.AError) {
+	f.deleteStaleCalled = true
+	f.deleteStaleCutoff = before
+	return f.deleteStaleCount, f.deleteStaleErr
 }
 
 func (f *fakeDeviceStore) Upsert(ctx context.Context, device entities.Device) aerror.AError {
@@ -95,6 +109,87 @@ func TestServices_SetsRepo(t *testing.T) {
 	})
 	require.True(t, repo.activeConn.cleanUpCalled)
 	require.True(t, repo.pending.cleanUpCalled)
+}
+
+// newTestConfigStore builds a real ConfigStore and then overwrites its Push
+// block. FromGoStruct runs LoadDefault(), which would fill StaleAfter with the
+// 30-day default and make the zero-value cases untestable, so the block is
+// replaced afterwards via the live pointer Env() hands back.
+func newTestConfigStore(push *types.PushT) configprovider.ConfigStore {
+	c := configprovider.FromGoStruct(types.EnvType{
+		Info:              &types.InfoT{Env: "test"},
+		AnonymousInstance: &types.AnonymousInstanceT{Secret: "test-secret"},
+	})
+	c.Env().Push = push
+	return c
+}
+
+// TestCleanUp_StaleDeviceSweep_GuardsAgainstZeroStaleAfter is the safety test
+// for the device sweep. The cutoff is time.Now().Add(-StaleAfter), so a zero or
+// missing StaleAfter collapses the cutoff to "now" — which is later than every
+// row's last_seen_at and would therefore wipe the ENTIRE devices table on the
+// next cleanup tick. CleanUp must SKIP the sweep in that case, never fall back
+// to a default.
+func TestCleanUp_StaleDeviceSweep_GuardsAgainstZeroStaleAfter(t *testing.T) {
+	tests := []struct {
+		name string
+		cfg  configprovider.ConfigStore
+	}{
+		{"nil ConfigStore", nil},
+		{"nil Push block", newTestConfigStore(nil)},
+		{"zero StaleAfter", newTestConfigStore(&types.PushT{})},
+		{"negative StaleAfter", newTestConfigStore(&types.PushT{StaleAfter: -time.Hour})},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			repo := newFakeRepo()
+			g := &getServices{repo: repo, c: tt.cfg}
+
+			aErr := g.CleanUp(context.Background())
+			require.Nil(t, aErr)
+
+			require.False(t, repo.device.deleteStaleCalled,
+				"an unset/zero StaleAfter must NOT sweep devices — the cutoff would be now and delete every row")
+			// The other two sweeps must still run.
+			require.True(t, repo.activeConn.cleanUpCalled)
+			require.True(t, repo.pending.cleanUpCalled)
+		})
+	}
+}
+
+// TestCleanUp_StaleDeviceSweep_UsesConfiguredCutoff proves the sweep does run
+// with a sane cutoff when StaleAfter is configured.
+func TestCleanUp_StaleDeviceSweep_UsesConfiguredCutoff(t *testing.T) {
+	repo := newFakeRepo()
+	repo.device.deleteStaleCount = 3
+	staleAfter := 30 * 24 * time.Hour
+	g := &getServices{repo: repo, c: newTestConfigStore(&types.PushT{StaleAfter: staleAfter})}
+
+	before := time.Now()
+	aErr := g.CleanUp(context.Background())
+	after := time.Now()
+
+	require.Nil(t, aErr)
+	require.True(t, repo.device.deleteStaleCalled)
+
+	// cutoff must be ~staleAfter in the past, bracketed by the call window.
+	require.False(t, repo.device.deleteStaleCutoff.Before(before.Add(-staleAfter)),
+		"cutoff %v is older than expected", repo.device.deleteStaleCutoff)
+	require.False(t, repo.device.deleteStaleCutoff.After(after.Add(-staleAfter)),
+		"cutoff %v is newer than expected", repo.device.deleteStaleCutoff)
+}
+
+// TestCleanUp_StaleDeviceSweep_ErrorAggregated checks the third sweep joins the
+// same non-nil-only aggregation as the other two.
+func TestCleanUp_StaleDeviceSweep_ErrorAggregated(t *testing.T) {
+	repo := newFakeRepo()
+	repo.device.deleteStaleErr = aerror.New(context.Background(), aerror.ErrUnexpectedDatabase, nil)
+	g := &getServices{repo: repo, c: newTestConfigStore(&types.PushT{StaleAfter: time.Hour})}
+
+	aErr := g.CleanUp(context.Background())
+	require.NotNil(t, aErr, "a failing device sweep must surface as an error")
+	require.True(t, repo.device.deleteStaleCalled)
 }
 
 func TestGetServices_RegisterDevice(t *testing.T) {
