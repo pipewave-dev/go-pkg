@@ -93,8 +93,13 @@ env-var overrides are currently non-functional (the known `pkg/koanf` bug noted
 under [Config](#config) above), so the credential must come from a mounted
 file. The container also needs network egress to `fcm.googleapis.com`.
 
-Push is **disabled by default**. A deployment with no `PUSH` block starts and
-behaves exactly as it did before this feature existed.
+Push is **disabled by default**: with no `PUSH` block, nothing is ever
+pushed. That said, a deployment does **not** behave exactly as it did before
+this feature existed — the device-registration routes below (`POST
+/api/v1/devices`, `DELETE /api/v1/devices/{token}`) are mounted on the client
+listener **unconditionally**, regardless of `PUSH.ENABLED`, and are throttled
+by `RATE_LIMITER.DEVICE_IP_*` (details below) rather than gated behind push
+being on.
 
 **Registering a device** (client-facing, authenticated with the end user's own
 token — served on the *client* listener, not the admin one):
