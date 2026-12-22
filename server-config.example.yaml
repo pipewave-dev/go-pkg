@@ -191,6 +191,8 @@ PUSH:
     # overrides are currently broken (known pkg/koanf bug, see README).
     SERVICE_ACCOUNT_JSON: /secrets/fcm-sa.json
   # Drop device registrations unseen for longer than this (Google treats a
-  # registration inactive for a month as stale). Note: nothing calls
-  # DeleteStale yet — the periodic sweep job is not wired up.
+  # registration inactive for a month as stale). The sweep runs only when a
+  # cleanup is triggered: POST /api/v1/maintenance/cleanup on the admin
+  # listener (Go embedders: Services().CleanUp(ctx)). Pipewave does not
+  # schedule this itself — call it periodically, e.g. from a cron job.
   STALE_AFTER: 720h

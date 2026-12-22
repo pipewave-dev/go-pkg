@@ -155,8 +155,11 @@ These are real constraints, not caveats to skim:
   push.
 - **`push` combined with `ack_timeout_ms` is rejected with 400.** Waiting for an
   ack from a user who is offline is a contradiction.
-- Nothing calls `DeleteStale` yet, so `PUSH.STALE_AFTER` is inert until a
-  periodic sweep job is wired up; stale device rows accumulate.
+- **Stale devices are only swept when you trigger a cleanup.** Registrations
+  unseen for longer than `PUSH.STALE_AFTER` (default `720h`) are deleted by
+  `POST /api/v1/maintenance/cleanup` on the admin listener (Go embedders:
+  `Services().CleanUp(ctx)`). Pipewave does not schedule this itself — call it
+  periodically, e.g. from a cron job, or stale device rows accumulate.
 
 **Web client requirements:** HTTPS, `firebase-messaging-sw.js` served from the
 **root** of the domain, a VAPID key, and `Notification.requestPermission()`.
@@ -222,7 +225,7 @@ go run ./cmd/pipewave-server -config server-config.example.yaml
 curl -s localhost:8081/healthz                                # {"healthy":true}
 # 4b. admin auth
 curl -s localhost:8081/api/v1/webhook/public-key              # 401
-curl -s -H "Authorization: Bearer change-me" localhost:8081/api/v1/webhook/public-key
+curl -s -H "Authorization: Bearer change-me-123" localhost:8081/api/v1/webhook/public-key
 # 4c. websocket roundtrip (Authorization: "Bearer alice" -> inspect_token callback
 #     receives token "Bearer alice" verbatim -> stub backend echoes it as the
 #     user id, i.e. user "Bearer alice", not "alice")
@@ -234,16 +237,18 @@ websocat "ws://localhost:8080/gw?tk=<connToken>"
 #     send a frame; expect the echo response produced by the stub backend,
 #     and handle_message / on_new_connection lines in terminal 2's log.
 # 4d. REST send while the socket is open
-curl -s -X POST -H "Authorization: Bearer change-me" -H "Content-Type: application/json" \
+curl -s -X POST -H "Authorization: Bearer change-me-123" -H "Content-Type: application/json" \
   -d '{"user_id":"Bearer alice","msg_type":"NEWS","payload":"aGVsbG8="}' \
   localhost:8081/api/v1/messages/user                          # {"sent":true}
 #     the frame appears on the websocket.
 # 4e. presence
-curl -s -H "Authorization: Bearer change-me" "localhost:8081/api/v1/presence/Bearer%20alice"  # {"online":true}
+curl -s -H "Authorization: Bearer change-me-123" "localhost:8081/api/v1/presence/Bearer%20alice"  # {"online":true}
 # 4f. close the socket -> on_close_connection appears in terminal 2's log.
 ```
 
-Note: the WebSocket wire frame on `/gw` is msgpack, not JSON — see
-`core/service/websocket/0.message_type.go` (`WebsocketResquest`/`WebsocketResponse`,
-fields `i`/`t`/`b`/`r`/`e`/`a`); `t` (`MsgType`) is the same string as
+Note: the WebSocket wire frame on `/gw` is a custom binary format (wire protocol
+v1), not JSON or msgpack — see [`docs/wire-protocol-v1.md`](docs/wire-protocol-v1.md)
+for the byte layout and [`docs/wire-vectors-v1.json`](docs/wire-vectors-v1.json)
+for conformance vectors. Frames must be sent as binary WebSocket messages; text
+messages are not supported. The frame's `msgType` is the same string as
 `handle_message`'s `input_type`/`output_type` in the callback contract above.
