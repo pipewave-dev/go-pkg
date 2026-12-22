@@ -33,8 +33,8 @@ func NewDI(i do.Injector) (MessageHubSvc, error) {
 }
 
 type entry struct {
-	cancel context.CancelFunc
-	gen    uint64
+	timer *time.Timer
+	gen   uint64
 }
 
 const shutdownReconnectGracePeriod = 1 * time.Second
@@ -53,39 +53,48 @@ func (s *msgHubSvc) Register(userID, instanceID string, onExpired func()) {
 	s.registerWithTTL(userID, instanceID, s.ttl, onExpired)
 }
 
+// registerWithTTL waits on a runtime timer, never on a pooled worker: the pool also
+// handles inbound messages, so parking one worker per disconnected session for the
+// whole TTL would stall the server after only `WORKERS` disconnects.
 func (s *msgHubSvc) registerWithTTL(userID, instanceID string, ttl time.Duration, onExpired func()) {
-	ctx, cancel := context.WithCancel(context.Background())
 	gen := s.genSeq.Add(1)
 
 	s.mu.Lock()
+	defer s.mu.Unlock()
+
 	if s.registry[userID] == nil {
 		s.registry[userID] = make(map[string]entry)
 	}
 	if prev, ok := s.registry[userID][instanceID]; ok {
-		prev.cancel() // cancel any stale registration
+		prev.timer.Stop() // cancel any stale registration
 	}
-	s.registry[userID][instanceID] = entry{cancel: cancel, gen: gen}
+	s.registry[userID][instanceID] = entry{
+		gen:   gen,
+		timer: time.AfterFunc(ttl, func() { s.expire(userID, instanceID, gen, onExpired) }),
+	}
+}
+
+// expire runs onExpired only if the registration that started the timer is still the
+// current one; a session that was deregistered or registered again is left alone.
+func (s *msgHubSvc) expire(userID, instanceID string, gen uint64, onExpired func()) {
+	s.mu.Lock()
+	m := s.registry[userID]
+	if e, ok := m[instanceID]; !ok || e.gen != gen {
+		s.mu.Unlock()
+		return
+	}
+	delete(m, instanceID)
+	if len(m) == 0 {
+		delete(s.registry, userID)
+	}
 	s.mu.Unlock()
 
-	s.wp.Submit(func() {
-		timer := time.NewTimer(ttl)
-		defer timer.Stop()
-		select {
-		case <-timer.C:
-			s.mu.Lock()
-			if m, ok := s.registry[userID]; ok {
-				if e, ok2 := m[instanceID]; ok2 && e.gen == gen {
-					delete(m, instanceID)
-					if len(m) == 0 {
-						delete(s.registry, userID)
-					}
-				}
-			}
-			s.mu.Unlock()
-			onExpired()
-		case <-ctx.Done():
-		}
-	})
+	// The pool bounds concurrent storage work when many sessions expire together. If its
+	// queue is full, run here instead: this goroutine belongs to the timer, and dropping
+	// the task would leak the session record.
+	if !s.wp.Submit(onExpired) {
+		onExpired()
+	}
 }
 
 func (s *msgHubSvc) Deregister(userID, instanceID string) {
@@ -93,7 +102,7 @@ func (s *msgHubSvc) Deregister(userID, instanceID string) {
 	defer s.mu.Unlock()
 	if m, ok := s.registry[userID]; ok {
 		if e, ok2 := m[instanceID]; ok2 {
-			e.cancel()
+			e.timer.Stop()
 			delete(m, instanceID)
 		}
 		if len(m) == 0 {
@@ -181,7 +190,7 @@ func (s *msgHubSvc) Shutdown() {
 	type canceledSession struct {
 		userID     string
 		instanceID string
-		cancel     context.CancelFunc
+		timer      *time.Timer
 	}
 
 	s.mu.Lock()
@@ -191,7 +200,7 @@ func (s *msgHubSvc) Shutdown() {
 			sessions = append(sessions, canceledSession{
 				userID:     userID,
 				instanceID: instanceID,
-				cancel:     e.cancel,
+				timer:      e.timer,
 			})
 		}
 	}
@@ -199,7 +208,7 @@ func (s *msgHubSvc) Shutdown() {
 	s.mu.Unlock()
 
 	for _, session := range sessions {
-		session.cancel()
+		session.timer.Stop()
 	}
 
 	if len(sessions) == 0 {
