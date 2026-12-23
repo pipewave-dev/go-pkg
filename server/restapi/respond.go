@@ -35,6 +35,22 @@ func writeUnauthorized(w http.ResponseWriter) {
 	writeJSON(w, http.StatusUnauthorized, errBody{Error: errDetail{Code: aerror.LogicErrMissingAuthHeader.String(), Message: "missing or invalid API key"}})
 }
 
+// writeTooManyRequests reports a per-IP throttle rejection.
+//
+// The status is written explicitly rather than via writeAError because
+// aerror.RateLimitExceeded lives in the 403 band, so its HttpCode() is 403 —
+// which would misreport a throttle as an authorization failure. Only the code
+// name is reused, for a body consistent with the rest of this package.
+func writeTooManyRequests(w http.ResponseWriter) {
+	// Retry-After gives clients a concrete backoff instead of leaving them to
+	// guess; must be set before writeJSON calls WriteHeader.
+	w.Header().Set("Retry-After", "1")
+	writeJSON(w, http.StatusTooManyRequests, errBody{Error: errDetail{
+		Code:    aerror.RateLimitExceeded.String(),
+		Message: "too many requests",
+	}})
+}
+
 // decodeBody strictly decodes the JSON request body into dst.
 func decodeBody(w http.ResponseWriter, r *http.Request, dst any) bool {
 	dec := json.NewDecoder(r.Body)

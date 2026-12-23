@@ -23,6 +23,8 @@ type EnvType struct {
 	DynamoDB *DynamoConfigT `koanf:"DYNAMODB"`
 
 	Postgres *PostgresT `koanf:"POSTGRES"`
+
+	Push *PushT `koanf:"PUSH"`
 }
 
 func (e *EnvType) Validate() {
@@ -37,6 +39,9 @@ func (e *EnvType) Validate() {
 		e.Metrics.validate()
 	}
 	e.WorkerPool.validate()
+	if e.Push != nil {
+		e.Push.validate()
+	}
 }
 
 func (e *EnvType) LoadDefault() {
@@ -52,6 +57,8 @@ func (e *EnvType) LoadDefault() {
 		e.Metrics = &MetricsT{}
 	}
 	e.Metrics.loadDefault()
+	e.DynamoDB.Tables.loadDefault()
+	e.Push.loadDefault()
 }
 
 // ensureNonNil allocates zero-value sub-configs for any block missing from
@@ -93,5 +100,8 @@ func (e *EnvType) ensureNonNil() {
 	}
 	if e.Postgres == nil {
 		e.Postgres = &PostgresT{}
+	}
+	if e.Push == nil {
+		e.Push = &PushT{}
 	}
 }

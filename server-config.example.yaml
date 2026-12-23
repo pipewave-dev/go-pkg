@@ -137,3 +137,62 @@ METRICS:
   # listed is reported as "other" — msg_type is client-controlled, so this
   # list is what bounds label cardinality. Max 32 printable ASCII chars each.
   MSG_TYPE_ALLOWLIST: []
+
+# Rate limits. Every key below is optional — the values shown are the
+# defaults applied by RateLimiterT.loadDefault().
+RATE_LIMITER:
+  # Per-connection application-level limits.
+  USER_RATE: 30
+  USER_BURST: 60
+  ANONYMOUS_RATE: 5
+  ANONYMOUS_BURST: 10
+  # Ping frames per second, per connection, at the transport layer.
+  CONTROL_FRAME_RATE: 5
+  CONTROL_FRAME_BURST: 10
+  # POST /issue-tmp-token, per client IP — the sole mint point for anonymous
+  # InstanceIDs.
+  ISSUE_TOKEN_IP_RATE: 5
+  ISSUE_TOKEN_IP_BURST: 20
+  # The client-facing device endpoints (POST /api/v1/devices,
+  # DELETE /api/v1/devices/{token}), per client IP. These sit on the client
+  # listener with NO admin API key in front of them, and each request costs
+  # your backend one synchronous inspect_token webhook — so without this
+  # throttle they are an amplification vector against your own backend.
+  # Registering a device is a rare, human-paced action, hence the tighter
+  # defaults. Behind a proxy, set EXTRACT_HEADER.IP_HEADER too, otherwise
+  # every client shares the proxy's bucket and throttles as one caller.
+  DEVICE_IP_RATE: 2
+  DEVICE_IP_BURST: 10
+
+# Both keys are optional and blank by default. Behind a reverse proxy/load
+# balancer, set IP_HEADER (e.g. "X-Forwarded-For") so per-IP throttles above
+# (like RATE_LIMITER.DEVICE_IP_RATE) key off the real client IP instead of the
+# proxy's — otherwise every client shares the proxy's bucket.
+EXTRACT_HEADER:
+  TRACE_ID_HEADER: ""
+  IP_HEADER: ""
+
+# CORS for the client-facing HTTP endpoints (e.g. the device registration
+# endpoints), which are called directly from browsers. Disabled by default;
+# CorsT.validate() panics if ENABLED is true and both origin lists are empty.
+CORS:
+  ENABLED: false
+  EXACTLY_ORIGINS: []
+  # REGEX_ORIGINS: ["^https://.*\\.example\\.com$"] # anchored regex origins
+
+# Push notifications (disabled by default).
+# When enabled, SendToUser can optionally push via FCM if the user has no
+# active connection. Omitting `push` from a request never pushes.
+PUSH:
+  ENABLED: false
+  PROVIDER: fcm
+  FCM:
+    # Path to the service account key FILE. Do NOT use an env var — env-var
+    # overrides are currently broken (known pkg/koanf bug, see README).
+    SERVICE_ACCOUNT_JSON: /secrets/fcm-sa.json
+  # Drop device registrations unseen for longer than this (Google treats a
+  # registration inactive for a month as stale). The sweep runs only when a
+  # cleanup is triggered: POST /api/v1/maintenance/cleanup on the admin
+  # listener (Go embedders: Services().CleanUp(ctx)). Pipewave does not
+  # schedule this itself — call it periodically, e.g. from a cron job.
+  STALE_AFTER: 720h

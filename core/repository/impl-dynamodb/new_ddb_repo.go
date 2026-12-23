@@ -5,6 +5,7 @@ import (
 
 	"github.com/pipewave-dev/go-pkg/core/repository"
 	activeConnRepo "github.com/pipewave-dev/go-pkg/core/repository/impl-dynamodb/active_conn"
+	deviceRepo "github.com/pipewave-dev/go-pkg/core/repository/impl-dynamodb/device"
 	pendingMessageRepo "github.com/pipewave-dev/go-pkg/core/repository/impl-dynamodb/pending_message"
 	userRepo "github.com/pipewave-dev/go-pkg/core/repository/impl-dynamodb/user"
 	pkgdynamodb "github.com/pipewave-dev/go-pkg/pkg/dynamodb"
@@ -22,12 +23,14 @@ func NewDIDynamoDBRepo(i do.Injector) (repository.AllRepository, error) {
 	acs := activeConnRepo.New(c, ddbP, obs)
 	u := userRepo.New(c, ddbP, obs)
 	pm := pendingMessageRepo.New(c, ddbP, obs)
+	dev := deviceRepo.New(c, ddbP, obs)
 	return &ddbRepo{
 		cfg:  c,
 		ddbP: ddbP,
 		acs:  acs,
 		u:    u,
 		pm:   pm,
+		dev:  dev,
 	}, nil
 }
 
@@ -37,6 +40,7 @@ type ddbRepo struct {
 	acs  repository.ActiveConnStore
 	u    repository.User
 	pm   repository.PendingMessageRepo
+	dev  repository.DeviceStore
 }
 
 func (r *ddbRepo) ActiveConnStore() repository.ActiveConnStore {
@@ -49,6 +53,10 @@ func (r *ddbRepo) User() repository.User {
 
 func (r *ddbRepo) PendingMessage() repository.PendingMessageRepo {
 	return r.pm
+}
+
+func (r *ddbRepo) Device() repository.DeviceStore {
+	return r.dev
 }
 
 func (r *ddbRepo) RunMigration() error {

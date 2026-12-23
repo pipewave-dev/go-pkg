@@ -1,4 +1,4 @@
-package delivery
+package iplimit
 
 import (
 	"net/http"
@@ -9,7 +9,7 @@ import (
 )
 
 func TestIPRateLimiter_AllowsWithinBurst(t *testing.T) {
-	l := newIPRateLimiter(rate.Limit(1), 3)
+	l := New(rate.Limit(1), 3)
 
 	for i := 0; i < 3; i++ {
 		if !l.Allow("1.2.3.4") {
@@ -19,7 +19,7 @@ func TestIPRateLimiter_AllowsWithinBurst(t *testing.T) {
 }
 
 func TestIPRateLimiter_BlocksOverBurst(t *testing.T) {
-	l := newIPRateLimiter(rate.Limit(1), 2)
+	l := New(rate.Limit(1), 2)
 
 	l.Allow("1.2.3.4")
 	l.Allow("1.2.3.4")
@@ -29,7 +29,7 @@ func TestIPRateLimiter_BlocksOverBurst(t *testing.T) {
 }
 
 func TestIPRateLimiter_SeparateIPsIndependent(t *testing.T) {
-	l := newIPRateLimiter(rate.Limit(1), 1)
+	l := New(rate.Limit(1), 1)
 
 	if !l.Allow("1.1.1.1") {
 		t.Fatal("first IP should be allowed")
@@ -43,7 +43,7 @@ func TestClientIP_FallsBackToRemoteAddr(t *testing.T) {
 	r := httptest.NewRequest(http.MethodPost, "/issue-tmp-token", nil)
 	r.RemoteAddr = "203.0.113.5:54321"
 
-	ip := clientIP(r, "")
+	ip := ClientIP(r, "")
 
 	if ip != "203.0.113.5" {
 		t.Fatalf("expected 203.0.113.5, got %q", ip)
@@ -55,7 +55,7 @@ func TestClientIP_UsesConfiguredHeader(t *testing.T) {
 	r.RemoteAddr = "10.0.0.1:1234"
 	r.Header.Set("X-Forwarded-For", "198.51.100.7, 10.0.0.1")
 
-	ip := clientIP(r, "X-Forwarded-For")
+	ip := ClientIP(r, "X-Forwarded-For")
 
 	if ip != "198.51.100.7" {
 		t.Fatalf("expected first entry of X-Forwarded-For (198.51.100.7), got %q", ip)
@@ -66,7 +66,7 @@ func TestClientIP_HeaderConfiguredButAbsentFallsBackToRemoteAddr(t *testing.T) {
 	r := httptest.NewRequest(http.MethodPost, "/issue-tmp-token", nil)
 	r.RemoteAddr = "203.0.113.9:8080"
 
-	ip := clientIP(r, "X-Forwarded-For")
+	ip := ClientIP(r, "X-Forwarded-For")
 
 	if ip != "203.0.113.9" {
 		t.Fatalf("expected fallback to RemoteAddr 203.0.113.9, got %q", ip)

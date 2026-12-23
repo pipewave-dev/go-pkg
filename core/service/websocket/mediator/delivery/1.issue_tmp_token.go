@@ -7,6 +7,7 @@ import (
 	"net/http"
 
 	voAuth "github.com/pipewave-dev/go-pkg/core/domain/value-object/auth"
+	"github.com/pipewave-dev/go-pkg/pkg/iplimit"
 )
 
 // issueTmpTokenResponse is the JSON body returned by POST /issue-tmp-token.
@@ -31,7 +32,7 @@ func (d *serverDelivery) IssueTmpToken() http.HandlerFunc {
 
 		// This is the sole mint point for anonymous InstanceIDs (see anon_instance.go),
 		// so throttle it per client IP regardless of auth outcome.
-		ip := clientIP(r, d.c.Env().ExtractHeader.IpHeader)
+		ip := iplimit.ClientIP(r, d.c.Env().ExtractHeader.IpHeader)
 		if !d.issueTokenIPLimiter.Allow(ip) {
 			http.Error(w, "Too many requests", http.StatusTooManyRequests)
 			return

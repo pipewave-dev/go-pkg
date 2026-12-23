@@ -216,6 +216,17 @@ type RateLimiterT struct {
 	// client-chosen (see ai-feedback/06-anonymous-ratelimit-session-bypass.md).
 	IssueTokenIPRate  int `koanf:"ISSUE_TOKEN_IP_RATE"`
 	IssueTokenIPBurst int `koanf:"ISSUE_TOKEN_IP_BURST"`
+
+	// DeviceIPRate/Burst throttle the client-facing device endpoints
+	// (POST /api/v1/devices, DELETE /api/v1/devices/{token}) per client IP.
+	// Those endpoints sit on the client listener with no admin API key in
+	// front of them, and each request triggers ONE synchronous inspect_token
+	// webhook to the customer's backend — so without a throttle they are an
+	// amplification vector against that backend. Registering a device is a
+	// rare, human-paced action, so the defaults are tighter than the
+	// issue-token ones.
+	DeviceIPRate  int `koanf:"DEVICE_IP_RATE"`
+	DeviceIPBurst int `koanf:"DEVICE_IP_BURST"`
 }
 
 func (r *RateLimiterT) validate() {
@@ -243,6 +254,12 @@ func (r *RateLimiterT) validate() {
 	if r.IssueTokenIPBurst < r.IssueTokenIPRate {
 		panic("rate limiter issue-token IP burst must be greater than or equal to issue-token IP rate")
 	}
+	if r.DeviceIPRate <= 0 {
+		panic("rate limiter device IP rate must be greater than 0")
+	}
+	if r.DeviceIPBurst < r.DeviceIPRate {
+		panic("rate limiter device IP burst must be greater than or equal to device IP rate")
+	}
 }
 
 func (r *RateLimiterT) loadDefault() {
@@ -269,6 +286,15 @@ func (r *RateLimiterT) loadDefault() {
 	}
 	if r.IssueTokenIPBurst == 0 {
 		r.IssueTokenIPBurst = 20
+	}
+	// Deliberately tighter than the issue-token defaults: registering or
+	// removing a device is a rare, human-paced action, while /issue-tmp-token
+	// is on the normal connect path.
+	if r.DeviceIPRate == 0 {
+		r.DeviceIPRate = 2
+	}
+	if r.DeviceIPBurst == 0 {
+		r.DeviceIPBurst = 10
 	}
 }
 
@@ -410,16 +436,62 @@ func (m *MetricsT) ValidateForTest() { m.validate() }
 // LoadDefaultForTest exposes loadDefault() to the types_test package.
 func (m *MetricsT) LoadDefaultForTest() { m.loadDefault() }
 
+// PushT configures outbound push notifications.
+//
+// Disabled by default: with ENABLED false, a caller passing a push option is
+// ignored (and logged), so existing deployments behave exactly as before.
+type PushT struct {
+	Enabled  bool     `koanf:"ENABLED"`
+	Provider string   `koanf:"PROVIDER"`
+	FCM      PushFCMT `koanf:"FCM"`
+	// StaleAfter bounds how long an unseen device registration is kept.
+	// Google treats a registration inactive for a month as stale.
+	StaleAfter time.Duration `koanf:"STALE_AFTER"`
+}
+
+type PushFCMT struct {
+	// ServiceAccountJSON is a filesystem path, not the JSON body: env-var
+	// overrides are currently broken (known pkg/koanf bug, see README.md), so
+	// the credential must come from a mounted file.
+	ServiceAccountJSON string `koanf:"SERVICE_ACCOUNT_JSON"`
+}
+
+func (p *PushT) loadDefault() {
+	if p.Provider == "" {
+		p.Provider = "fcm"
+	}
+	if p.StaleAfter == 0 {
+		p.StaleAfter = 30 * 24 * time.Hour
+	}
+}
+
+func (p *PushT) validate() {
+	if !p.Enabled {
+		return
+	}
+	if p.Provider != "fcm" {
+		panic("PUSH.PROVIDER must be \"fcm\" when PUSH.ENABLED is true")
+	}
+	if p.FCM.ServiceAccountJSON == "" {
+		panic("PUSH.FCM.SERVICE_ACCOUNT_JSON is required when PUSH.ENABLED is true")
+	}
+}
+
 // DynamoTables contains DynamoDB table name configurations
 type DynamoTables struct {
 	ActiveConnection string `koanf:"ACTIVE_CONNECTION"`
-	FcmDevice        string `koanf:"FCM_DEVICE"`
-	Group            string `koanf:"GROUP"`
 	User             string `koanf:"USER"`
-	UserGroup        string `koanf:"USER_GROUP"`
-	NotiContent      string `koanf:"NOTI_CONTENT"`
-	GNoti            string `koanf:"G_NOTI"`
-	UNoti            string `koanf:"U_NOTI"`
-	NotiTimeBucket   string `koanf:"NOTI_TIME_BUCKET"`
 	PendingMessage   string `koanf:"PENDING_MESSAGE"`
+	Device           string `koanf:"DEVICE"`
+}
+
+func (t *DynamoTables) loadDefault() {
+	// Device is defaulted because it was added after the existing deployments
+	// wrote their config: an unset name would otherwise reach DynamoDB as an
+	// empty table name and fail every device call at runtime, including the
+	// startup migration. The other table names predate this and are left
+	// alone, so their existing config keeps deciding.
+	if t.Device == "" {
+		t.Device = "devices"
+	}
 }

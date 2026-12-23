@@ -51,7 +51,11 @@ func (m *moduleDelivery) corsMiddleware(next http.Handler) http.Handler {
 		origin := r.Header.Get("Origin")
 		if origin != "" && config.IsAllowedOrigin(origin) {
 			w.Header().Set("Access-Control-Allow-Origin", origin)
-			w.Header().Set("Access-Control-Allow-Methods", "POST, OPTIONS")
+			// DELETE is required by DELETE /api/v1/devices/{token}, which is
+			// mounted on this same client listener and wrapped in this chain.
+			// Without it a browser's preflight succeeds but the browser then
+			// blocks the actual DELETE.
+			w.Header().Set("Access-Control-Allow-Methods", "POST, DELETE, OPTIONS")
 			w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Pipewave-ID")
 		}
 

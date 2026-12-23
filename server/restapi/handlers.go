@@ -6,6 +6,8 @@ import (
 
 	"github.com/pipewave-dev/go-pkg/core/delivery"
 	business "github.com/pipewave-dev/go-pkg/core/service/business"
+	"github.com/pipewave-dev/go-pkg/core/service/push"
+	wsSv "github.com/pipewave-dev/go-pkg/core/service/websocket"
 	"github.com/pipewave-dev/go-pkg/server/webhook"
 )
 
@@ -57,11 +59,18 @@ func (h *handlers) sendToSession(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, sentResult())
 }
 
+type pushReq struct {
+	Title string            `json:"title"`
+	Body  string            `json:"body"`
+	Data  map[string]string `json:"data"`
+}
+
 type sendToUserReq struct {
-	UserID       string `json:"user_id"`
-	MsgType      string `json:"msg_type"`
-	Payload      []byte `json:"payload"`
-	AckTimeoutMs int    `json:"ack_timeout_ms"`
+	UserID       string   `json:"user_id"`
+	MsgType      string   `json:"msg_type"`
+	Payload      []byte   `json:"payload"`
+	AckTimeoutMs int      `json:"ack_timeout_ms"`
+	Push         *pushReq `json:"push"`
 }
 
 func (h *handlers) sendToUser(w http.ResponseWriter, r *http.Request) {
@@ -74,6 +83,10 @@ func (h *handlers) sendToUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if req.AckTimeoutMs > 0 {
+		if req.Push != nil {
+			writeBadRequest(w, "push is not supported with ack_timeout_ms")
+			return
+		}
 		acked, aErr := h.svc.SendToUserWithAck(r.Context(), req.UserID, req.MsgType, req.Payload,
 			time.Duration(req.AckTimeoutMs)*time.Millisecond)
 		if aErr != nil {
@@ -83,7 +96,15 @@ func (h *handlers) sendToUser(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, ackedResult(acked))
 		return
 	}
-	if aErr := h.svc.SendToUser(r.Context(), req.UserID, req.MsgType, req.Payload); aErr != nil {
+	var opts []wsSv.SendOpt
+	if req.Push != nil {
+		opts = append(opts, wsSv.WithPush(push.PushOption{
+			Title: req.Push.Title,
+			Body:  req.Push.Body,
+			Data:  req.Push.Data,
+		}))
+	}
+	if aErr := h.svc.SendToUser(r.Context(), req.UserID, req.MsgType, req.Payload, opts...); aErr != nil {
 		writeAError(w, aErr)
 		return
 	}

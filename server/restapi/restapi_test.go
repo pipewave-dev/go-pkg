@@ -12,6 +12,7 @@ import (
 
 	"github.com/pipewave-dev/go-pkg/core/delivery"
 	business "github.com/pipewave-dev/go-pkg/core/service/business"
+	wsSv "github.com/pipewave-dev/go-pkg/core/service/websocket"
 	"github.com/pipewave-dev/go-pkg/server/callback"
 	"github.com/pipewave-dev/go-pkg/server/restapi"
 	"github.com/pipewave-dev/go-pkg/server/webhook"
@@ -25,7 +26,7 @@ type fakeServices struct {
 	delivery.ExportedServices
 	sendToSession        func(ctx context.Context, userID, instanceID, msgType string, payload []byte) aerror.AError
 	sendToSessionWithAck func(ctx context.Context, userID, instanceID, msgType string, payload []byte, timeout time.Duration) (bool, aerror.AError)
-	sendToUser           func(ctx context.Context, userID, msgType string, payload []byte) aerror.AError
+	sendToUser           func(ctx context.Context, userID, msgType string, payload []byte, opts ...wsSv.SendOpt) aerror.AError
 	sendToUsers          func(ctx context.Context, userIDs []string, msgType string, payload []byte) aerror.AError
 	sendToAll            func(ctx context.Context, msgType string, payload []byte) aerror.AError
 	sendToAnonymous      func(ctx context.Context, msgType string, payload []byte, isSendAll bool, instanceID []string) aerror.AError
@@ -44,8 +45,8 @@ func (f *fakeServices) SendToSession(ctx context.Context, u, i, m string, p []by
 func (f *fakeServices) SendToSessionWithAck(ctx context.Context, u, i, m string, p []byte, t time.Duration) (bool, aerror.AError) {
 	return f.sendToSessionWithAck(ctx, u, i, m, p, t)
 }
-func (f *fakeServices) SendToUser(ctx context.Context, u, m string, p []byte) aerror.AError {
-	return f.sendToUser(ctx, u, m, p)
+func (f *fakeServices) SendToUser(ctx context.Context, u, m string, p []byte, opts ...wsSv.SendOpt) aerror.AError {
+	return f.sendToUser(ctx, u, m, p, opts...)
 }
 func (f *fakeServices) SendToUsers(ctx context.Context, us []string, m string, p []byte) aerror.AError {
 	return f.sendToUsers(ctx, us, m, p)
@@ -208,6 +209,81 @@ func TestSendToSession(t *testing.T) {
 	// validation: missing user_id
 	resp, _ = doReq(t, "POST", srv.URL+"/api/v1/messages/session", testKey, map[string]any{
 		"instance_id": "i1", "msg_type": "GREET",
+	})
+	require.Equal(t, http.StatusBadRequest, resp.StatusCode)
+}
+
+func TestSendToUser(t *testing.T) {
+	var gotUser, gotType string
+	var gotPayload []byte
+	var gotOpts []wsSv.SendOpt
+	svc := &fakeServices{
+		sendToUser: func(_ context.Context, u, m string, p []byte, opts ...wsSv.SendOpt) aerror.AError {
+			gotUser, gotType, gotPayload = u, m, p
+			gotOpts = opts
+			return nil
+		},
+	}
+	srv := newTestMux(svc, &fakeMonitoring{})
+	defer srv.Close()
+
+	resp, out := doReq(t, "POST", srv.URL+"/api/v1/messages/user", testKey, map[string]any{
+		"user_id": "u1", "msg_type": "GREET", "payload": []byte("hi"),
+		"push": map[string]any{
+			"title": "Hello",
+			"body":  "World",
+			"data":  map[string]string{"k": "v"},
+		},
+	})
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	require.Equal(t, true, out["sent"])
+	require.Equal(t, "u1", gotUser)
+	require.Equal(t, "GREET", gotType)
+	require.Equal(t, []byte("hi"), gotPayload)
+
+	resolved := wsSv.ResolveSendOpts(gotOpts...)
+	require.NotNil(t, resolved.Push, "push field in request body must become a WithPush opt")
+	require.Equal(t, "Hello", resolved.Push.Title)
+	require.Equal(t, "World", resolved.Push.Body)
+	require.Equal(t, map[string]string{"k": "v"}, resolved.Push.Data)
+}
+
+func TestSendToUser_NoPushMeansNoOpts(t *testing.T) {
+	var gotOpts []wsSv.SendOpt
+	opaqueOptsCalled := false
+	svc := &fakeServices{
+		sendToUser: func(_ context.Context, u, m string, p []byte, opts ...wsSv.SendOpt) aerror.AError {
+			gotOpts = opts
+			opaqueOptsCalled = true
+			return nil
+		},
+	}
+	srv := newTestMux(svc, &fakeMonitoring{})
+	defer srv.Close()
+
+	resp, out := doReq(t, "POST", srv.URL+"/api/v1/messages/user", testKey, map[string]any{
+		"user_id": "u1", "msg_type": "GREET", "payload": []byte("hi"),
+	})
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	require.Equal(t, true, out["sent"])
+	require.True(t, opaqueOptsCalled)
+
+	resolved := wsSv.ResolveSendOpts(gotOpts...)
+	require.Nil(t, resolved.Push, "absent push field must default to no push — behaviour must stay byte-identical to before")
+}
+
+func TestSendToUser_AckWithPushIsRejected(t *testing.T) {
+	// svc stubs neither sendToUser nor SendToUserWithAck: if the handler called
+	// through to either one despite the invalid push+ack combination, the
+	// embedded nil delivery.ExportedServices would panic and fail this test.
+	svc := &fakeServices{}
+	srv := newTestMux(svc, &fakeMonitoring{})
+	defer srv.Close()
+
+	resp, _ := doReq(t, "POST", srv.URL+"/api/v1/messages/user", testKey, map[string]any{
+		"user_id": "u1", "msg_type": "GREET", "payload": []byte("hi"),
+		"ack_timeout_ms": 1500,
+		"push":           map[string]any{"title": "Hello"},
 	})
 	require.Equal(t, http.StatusBadRequest, resp.StatusCode)
 }

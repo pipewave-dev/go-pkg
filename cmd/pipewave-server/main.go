@@ -44,12 +44,34 @@ func main() {
 		fatal("load server config", err)
 	}
 
+	// Held in a variable (rather than inlined) because the core config it
+	// parses — RATE_LIMITER, EXTRACT_HEADER — is also needed below to
+	// configure the device endpoint's throttle. ModuleDelivery exposes no
+	// Env() accessor, and loading the YAML a second time would risk the two
+	// copies drifting.
+	coreCfg := pipewave.ConfigFromYAML(files)
+
 	pw := pipewave.New(pipewave.PipewaveConfig{
-		ConfigStore:       pipewave.ConfigFromYAML(files),
+		ConfigStore:       coreCfg,
 		RepositoryFactory: repoAdapter(srvCfg.Repository),
 		QueueFactory:      queuevalkey.QueueValkey,
 		PubsubFactory:     pubsubvalkey.PubsubValkey,
 	})
+
+	// Fail loudly when push is enabled but cannot be built.
+	//
+	// The mediator resolves the PushSender through an OPTIONAL do.Invoke and
+	// discards the error, because a missing sender is exactly how "push is
+	// disabled" is represented there. Without this eager check, PUSH.ENABLED
+	// with a typo'd or unreadable credential path produces a container that
+	// boots healthy, logs nothing, and silently never pushes — config
+	// validation only checks the path is non-empty, never that it loads.
+	// This is a no-op when push is disabled.
+	if v, ok := pw.(interface{ VerifyPushEnabled() error }); ok {
+		if pushErr := v.VerifyPushEnabled(); pushErr != nil {
+			fatal("init push sender", pushErr)
+		}
+	}
 
 	rootCtx, stopSignals := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stopSignals()
@@ -152,13 +174,48 @@ func main() {
 		fnsCfg.InspectTokenOverride = inspector.InspectToken
 	}
 
-	pw.SetFns(serverfns.New(syncCaller, asyncTransport, fnsCfg))
+	fns := serverfns.New(syncCaller, asyncTransport, fnsCfg)
+	pw.SetFns(fns)
 
 	if err := pw.RunMigration(); err != nil {
 		fatal("run migration", err)
 	}
 
-	clientSrv := &http.Server{Addr: srvCfg.ClientAddr, Handler: pw.Mux()}
+	// Device registration is CLIENT-facing: it authenticates with the end
+	// user's own token via InspectToken, so it must sit on the client
+	// listener, NOT behind the admin listener's shared Bearer API key (an end
+	// user must never hold that key). Mounting onto pw.Mux() works because
+	// the core registers "/" as a catch-all and Go 1.22+ ServeMux gives the
+	// more specific "/api/v1/devices" patterns precedence — asserted by
+	// TestClientMux_DeviceRoutesWinOverCatchAll rather than assumed.
+	//
+	// fns.InspectToken is the same func /issue-tmp-token uses (it is what
+	// SetFns just installed as c.Env().Fns). NewDeviceMux panics on a nil
+	// one, which is the intended fail-closed behaviour for an endpoint with
+	// no API key in front of it.
+	coreEnv := coreCfg.Env()
+	deviceMux := restapi.NewDeviceMux(pw.Services(), fns.InspectToken, restapi.DeviceMuxConfig{
+		IPRate:   coreEnv.RateLimiter.DeviceIPRate,
+		IPBurst:  coreEnv.RateLimiter.DeviceIPBurst,
+		IPHeader: coreEnv.ExtractHeader.IpHeader,
+	})
+	//
+	// pw.WsMiddlewares wraps the device mux in the SAME chain the core applies
+	// to its "/" catch-all (trace-ID propagation + CORS). It is required, not
+	// decorative: a more specific pattern wins over "/", so mounting the
+	// device mux bare would silently drop both. Without CORS no cross-origin
+	// browser page could register a device at all — and this endpoint exists
+	// to be called from a browser. Chaining CORS OUTSIDE deviceMux also
+	// answers the OPTIONS preflight (corsMiddleware returns 204 before the
+	// inner mux sees it), which deviceMux itself cannot do: it registers only
+	// POST and DELETE, so an OPTIONS would otherwise get a bare 405 with no
+	// Access-Control-Allow-Origin.
+	clientMux := pw.Mux()
+	wrappedDeviceMux := pw.WsMiddlewares(deviceMux)
+	clientMux.Handle("/api/v1/devices", wrappedDeviceMux)
+	clientMux.Handle("/api/v1/devices/", wrappedDeviceMux)
+
+	clientSrv := &http.Server{Addr: srvCfg.ClientAddr, Handler: clientMux}
 	muxCfg := restapi.MuxConfig{APIKeys: srvCfg.APIKeys}
 	if signer != nil {
 		muxCfg.PublicKey = signer.PublicKey()

@@ -10,6 +10,7 @@ type AllRepository interface {
 	ActiveConnStore() ActiveConnStore
 	User() User
 	PendingMessage() PendingMessageRepo
+	Device() DeviceStore
 
 	RunMigration() error
 }

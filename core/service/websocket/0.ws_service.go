@@ -41,7 +41,12 @@ type WsService interface {
 	SendToSession(ctx context.Context, userID string, instanceID string, msgType string, payload []byte) aerror.AError
 
 	// SendToUser broadcasts to all containers to find all sessions of the given userID.
-	SendToUser(ctx context.Context, userID string, msgType string, payload []byte) aerror.AError
+	//
+	// Options are variadic so existing call sites keep compiling. With no
+	// options the behaviour is unchanged: realtime delivery only, no push.
+	// Pass WithPush to additionally send a push notification when the user has
+	// no active connection.
+	SendToUser(ctx context.Context, userID string, msgType string, payload []byte, opts ...SendOpt) aerror.AError
 
 	// PingAllLocalConnections actively pings all connected clients to verify liveness.
 	// Broadcasts to all containers; removes sessions that do not respond.

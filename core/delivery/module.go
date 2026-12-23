@@ -28,6 +28,14 @@ type ModuleDelivery interface {
 	SetFns(fns *types.Fns)
 
 	Mux() *http.ServeMux
+
+	// WsMiddlewares wraps h in the client-listener middleware chain
+	// (request/trace ID propagation + CORS). Anything mounted onto Mux()
+	// alongside the core's "/" catch-all must be wrapped in this, otherwise
+	// it silently loses both: a more specific pattern takes precedence over
+	// "/", so it never reaches the chain the catch-all applies.
+	WsMiddlewares(h http.Handler) http.Handler
+
 	Services() ExportedServices
 	Monitoring() business.Monitoring
 	IsHealthy() bool
@@ -48,7 +56,16 @@ type ModuleDelivery interface {
 
 type ExportedServices interface {
 	SendToSession(ctx context.Context, userID string, instanceID string, msgType string, payload []byte) aerror.AError
-	SendToUser(ctx context.Context, userID string, msgType string, payload []byte) aerror.AError
+	SendToUser(ctx context.Context, userID string, msgType string, payload []byte, opts ...wsSv.SendOpt) aerror.AError
+
+	// RegisterDevice records an FCM registration token for a user. Re-registering
+	// an existing token moves it to this user.
+	RegisterDevice(ctx context.Context, userID string, token string, platform string) aerror.AError
+
+	// UnregisterDevice removes a token owned by userID. Removing an unknown
+	// token, or a token owned by a different user, is not an error — it is a
+	// no-op success (see repository.DeviceStore.Delete for why).
+	UnregisterDevice(ctx context.Context, userID string, token string) aerror.AError
 
 	OnNewRegister() wsSv.OnNewStuffFn
 	OnCloseRegister() wsSv.OnCloseStuffFn
